@@ -433,7 +433,11 @@ target_link_libraries(flag PRIVATE libflags)
         );
         assert_eq!(
             output,
-            format!("--\0\00,0,{digit},0,1,0,0.000\n").into_bytes()
+            [
+                b"--\0\0".as_slice(),
+                format!("0,0,{digit},0,1,0,0.000\n").as_bytes()
+            ]
+            .concat()
         );
     }
     for assignment in [

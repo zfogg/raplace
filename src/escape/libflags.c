@@ -7,7 +7,7 @@
 struct values {
     char *chars;
     char *url;
-    int palette;
+    size_t palette;
     int speakers;
     float volume;
     int zalgo;
@@ -55,8 +55,10 @@ int main(int argc, char **argv) {
          .parse = intensity, FIELD(zalgo)},
         {.name = "flip-x", .type = FLAGS_TYPE_BOOL, FIELD(flip)},
     };
+    const flags_positional_spec_t rest[] = {{.name = "rest", .arity = FLAGS_POSITIONAL_ZERO_OR_MORE}};
     const flags_schema_t schema = {
         .options = options, .option_count = sizeof(options) / sizeof(options[0]),
+        .positionals = rest, .positional_count = 1,
         .argument_order = FLAGS_POSITIONAL_STOP,
     };
     struct values values = {0};
@@ -72,7 +74,7 @@ int main(int argc, char **argv) {
     const char *url = values.url ? values.url : "";
     fwrite(chars, 1, strlen(chars) + 1, stdout);
     fwrite(url, 1, strlen(url) + 1, stdout);
-    printf("%d,%d,%d,%d,%d,%d,%.3f\n", values.palette, values.speakers, values.zalgo, values.port, values.flip, result.options_ended, values.volume);
+    printf("%zu,%d,%d,%d,%d,%d,%.3f\n", values.palette, values.speakers, values.zalgo, values.port, values.flip, result.options_ended, values.volume);
     for (int i = 0; i < result.positional_argc; ++i)
         fwrite(result.positional_argv[i], 1, strlen(result.positional_argv[i]) + 1, stdout);
     flags_destroy(context);
