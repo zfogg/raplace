@@ -109,6 +109,89 @@ inline = { base64 = "AP/\n +" }
 }
 
 #[test]
+fn base64_from_files_and_toml_supports_all_three_encodings() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::create_dir(root.join("template")).unwrap();
+    fs::write(root.join("template/output.j2"), "{{ file }}|{{ inline }}").unwrap();
+    let config = root.join("raplace.toml");
+    let file = root.join("encoded.b64");
+
+    for (encoding, encoded, decoded) in [
+        ("ascii", "aGVsbG8K", &b"hello\n"[..]),
+        ("utf8", "Y2Fmw6k=", "café".as_bytes()),
+        ("binary", "AP/+", &b"\0\xff\xfe"[..]),
+    ] {
+        fs::write(&file, format!("{}\r\n {}\t", &encoded[..4], &encoded[4..])).unwrap();
+        fs::write(&config, format!(
+            "[import]\nfile = {{ path = 'encoded.b64', decode = 'base64', encoding = '{encoding}' }}\ninline = {{ base64 = '{encoded}', encoding = '{encoding}' }}\n"
+        )).unwrap();
+        success(
+            raplace(root)
+                .arg(format!("--encoding={encoding}"))
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(
+            fs::read(root.join("output")).unwrap(),
+            [decoded, b"|", decoded].concat()
+        );
+    }
+
+    fs::write(&file, "gQ==\n").unwrap();
+    success(raplace(root).arg("--encoding=binary").output().unwrap());
+    assert_eq!(fs::read(root.join("output")).unwrap(), b"\x81|\0\xff\xfe");
+    rejected(
+        raplace(root).output().unwrap(),
+        "binary imports require --encoding=binary",
+    );
+
+    fs::write(&file, "Y2Fmw6k=").unwrap();
+    fs::write(&config, "[import]\nfile = { path = 'encoded.b64', decode = 'base64' }\ninline = { base64 = 'Y2Fmw6k=', encoding = 'utf8' }\n").unwrap();
+    success(raplace(root).output().unwrap());
+    assert_eq!(
+        fs::read(root.join("output")).unwrap(),
+        "café|café".as_bytes()
+    );
+}
+
+#[test]
+fn base64_imports_reject_bad_input_and_mismatched_text_encodings() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::create_dir(root.join("template")).unwrap();
+    fs::write(root.join("template/output.j2"), "{{ value }}").unwrap();
+    let file = root.join("encoded.b64");
+    let config = root.join("raplace.toml");
+
+    fs::write(&file, "secret invalid input").unwrap();
+    fs::write(
+        &config,
+        "[import]\nvalue = { path = 'encoded.b64', decode = 'base64' }\n",
+    )
+    .unwrap();
+    let error = rejected(
+        raplace(root).output().unwrap(),
+        "invalid base64 for import value",
+    );
+    assert!(error.contains("encoded.b64"));
+    assert!(!error.contains("secret invalid input"));
+
+    fs::write(&file, "/w==").unwrap();
+    rejected(raplace(root).output().unwrap(), "invalid utf-8");
+    for import in [
+        "{ path = 'encoded.b64', decode = 'base64', encoding = 'ascii' }",
+        "{ base64 = '/w==', encoding = 'ascii' }",
+    ] {
+        fs::write(&config, format!("[import]\nvalue = {import}\n")).unwrap();
+        rejected(
+            raplace(root).output().unwrap(),
+            "expected ASCII bytes for import value",
+        );
+    }
+}
+
+#[test]
 #[ignore = "generates an ephemeral private key using the installed GPG executable"]
 fn gpg_reassembles_imports_signs_and_verifies_a_disposable_key() {
     use base64::{Engine, engine::general_purpose::STANDARD};

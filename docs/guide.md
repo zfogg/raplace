@@ -108,7 +108,17 @@ raplace render --encoding=ascii
 raplace render --encoding=binary
 ```
 
-There are two ways to bring in bytes. I use a file for a long fragment or one I already have on disk. For a handful of bytes, Base64 is easy to keep right where the value is declared. Use regular Base64 with padding where required. Raplace ignores whitespace in the encoded text, so it can span several lines.
+I use a file for a long fragment or one I already have on disk. For a handful of bytes, Base64 is easy to keep right where the value is declared. If the file already contains Base64, add `decode = "base64"` to its import. Raplace ignores ASCII whitespace in either form, so the Base64 can span several lines. Use standard Base64 with padding where required.
+
+The import's `encoding` tells Raplace how to treat the decoded bytes. Use `ascii` or `utf8` for text, or `binary` to preserve raw bytes. File imports default to `utf8`. Inline Base64 defaults to `binary`. To render a binary import, pass `--encoding=binary` to the render command as well.
+
+```toml
+[import]
+serial = { path = "serial.b64", decode = "base64", encoding = "ascii" }
+caption = { path = "caption.b64", decode = "base64", encoding = "utf8" }
+payload = { path = "packet.b64", decode = "base64", encoding = "binary" }
+greeting = { base64 = "aGVsbG8=", encoding = "ascii" }
+```
 
 In an **empty scratch project**, try this as `raplace.toml`.
 

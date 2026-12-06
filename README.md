@@ -51,7 +51,7 @@ export const certificate = {{ certificate | tojson }};
 
 ```
 
-Raplace uses [MiniJinja](https://github.com/mitsuhiko/minijinja), so the template can do a little work on its way to becoming a file. Point more `[[template]]` entries at other directories to generate headers, styles, docs, or whatever else needs those values. You can load a JSON or TOML file as structured data under `[data]`. `[import]` can read a whole text file or supply binary bytes from a file or an inline Base64 value. Choose the render encoding with `--encoding=utf8`, `--encoding=ascii`, or `--encoding=binary`.
+Raplace uses [MiniJinja](https://github.com/mitsuhiko/minijinja), so the template can do a little work on its way to becoming a file. Point more `[[template]]` entries at other directories to generate headers, styles, docs, or whatever else needs those values. You can load a JSON or TOML file as structured data under `[data]`. `[import]` can read text or raw bytes from files and decode Base64 from either a file or an inline TOML value. Choose the render encoding with `--encoding=utf8`, `--encoding=ascii`, or `--encoding=binary`.
 
 Commit `.env` for values everybody shares and ignore `.env.local` for your own overrides. Raplace reads inline values, structured data, and text imports first, then applies dotenv files in order. Add `--env path/to/file` for an extra override at the end. Those files can have quoted multiline strings, too.
 

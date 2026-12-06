@@ -29,6 +29,7 @@ project = "example"
 # [import]
 # certificate = "cert/public.pem"
 # payload = { path = "payload.bin", encoding = "binary" }
+# payload_text = { path = "payload.b64", decode = "base64", encoding = "utf8" }
 # header = { base64 = "AP8=" }
 
 # [data]
@@ -125,12 +126,60 @@ struct FileImport {
     path: PathBuf,
     #[serde(default)]
     encoding: Encoding,
+    decode: Option<Decode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Decode {
+    Base64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InlineImport {
     base64: String,
+    encoding: Option<Encoding>,
+}
+
+impl Import {
+    fn read(self, root: &Path, home: Option<&Path>, key: &str) -> Result<(Encoding, Vec<u8>)> {
+        let (path, encoding, decode) = match self {
+            Self::Text(path) => (path, Encoding::Utf8, None),
+            Self::File(FileImport {
+                path,
+                encoding,
+                decode,
+            }) => (path, encoding, decode),
+            Self::Inline(InlineImport { base64, encoding }) => {
+                let bytes = decode_base64(base64.into_bytes(), key)?;
+                return Ok((encoding.unwrap_or(Encoding::Binary), bytes));
+            }
+        };
+        let path = if let Ok(tail) = path.strip_prefix("~") {
+            relative(tail)?;
+            home.context("cannot resolve the home directory")?
+                .join(tail)
+        } else {
+            relative(&path)?;
+            root.join(path)
+        };
+        let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let bytes = match decode {
+            Some(Decode::Base64) => {
+                decode_base64(bytes, key).with_context(|| format!("decoding {}", path.display()))?
+            }
+            None => bytes,
+        };
+        Ok((encoding, bytes))
+    }
+}
+
+fn decode_base64(mut bytes: Vec<u8>, key: &str) -> Result<Vec<u8>> {
+    bytes.retain(|byte| !byte.is_ascii_whitespace());
+    STANDARD
+        .decode(bytes)
+        .map_err(|_| anyhow::anyhow!("invalid base64 for import {key}"))
 }
 
 pub struct Values {
@@ -273,41 +322,20 @@ impl Config {
             values.insert(key, value);
         }
         for (key, import) in self.import {
-            let (path, encoding) = match import {
-                Import::Text(path) => (path, Encoding::Utf8),
-                Import::File(FileImport { path, encoding }) => (path, encoding),
-                Import::Inline(InlineImport { base64 }) => {
-                    let mut base64 = base64.into_bytes();
-                    base64.retain(|byte| !byte.is_ascii_whitespace());
-                    let bytes = STANDARD
-                        .decode(base64)
-                        .map_err(|_| anyhow::anyhow!("invalid base64 for import {key}"))?;
+            let (encoding, bytes) = import.read(root, home, &key)?;
+            match encoding {
+                Encoding::Binary => {
                     values.remove(&key);
                     binary.insert(key, bytes);
-                    continue;
                 }
-            };
-            let path = if let Ok(tail) = path.strip_prefix("~") {
-                relative(tail)?;
-                home.context("cannot resolve the home directory")?
-                    .join(tail)
-            } else {
-                relative(&path)?;
-                root.join(path)
-            };
-            if encoding == Encoding::Utf8 {
-                values.insert(key, Value::String(text(&path)?));
-                continue;
-            }
-            let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            if encoding == Encoding::Binary {
-                values.remove(&key);
-                binary.insert(key, bytes);
-            } else {
-                let source = encoding
-                    .source(&bytes)
-                    .with_context(|| format!("reading {}", path.display()))?;
-                values.insert(key, Value::String(source.into_owned()));
+                Encoding::Utf8 | Encoding::Ascii => {
+                    if encoding == Encoding::Ascii {
+                        ensure!(bytes.is_ascii(), "expected ASCII bytes for import {key}");
+                    }
+                    let value = String::from_utf8(bytes)
+                        .with_context(|| format!("validating {encoding} for import {key}"))?;
+                    values.insert(key, Value::String(value));
+                }
             }
         }
         for layer in self.env.iter().chain(overlay) {
