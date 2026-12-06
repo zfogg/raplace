@@ -6,6 +6,8 @@ At first I figured I'd template CMake too. Then I thought, why make the build sy
 
 That's Raplace. The name is basically “replace,” which is what I wanted to do before I started asking for loops, conditionals, and an on-disk tarball.
 
+The [Raplace guide](docs/guide.md) walks through the first render, binary imports, a GPG round trip, and the Git and CMake setup.
+
 ## Try it with two palettes
 
 ```sh
@@ -49,7 +51,7 @@ export const certificate = {{ certificate | tojson }};
 
 ```
 
-Raplace uses [MiniJinja](https://github.com/mitsuhiko/minijinja), so the template can do a little work on its way to becoming a file. Point more `[[template]]` entries at other directories to generate headers, styles, docs, or whatever else needs those values. You can load a JSON or TOML file as structured data under `[data]`, and `[import]` reads a text file whole.
+Raplace uses [MiniJinja](https://github.com/mitsuhiko/minijinja), so the template can do a little work on its way to becoming a file. Point more `[[template]]` entries at other directories to generate headers, styles, docs, or whatever else needs those values. You can load a JSON or TOML file as structured data under `[data]`. `[import]` can read a whole text file or supply binary bytes from a file or an inline Base64 value. Choose the render encoding with `--encoding=utf8`, `--encoding=ascii`, or `--encoding=binary`.
 
 Commit `.env` for values everybody shares and ignore `.env.local` for your own overrides. Raplace reads inline values, structured data, and text imports first, then applies dotenv files in order. Add `--env path/to/file` for an extra override at the end. Those files can have quoted multiline strings, too.
 
@@ -62,7 +64,7 @@ Sometimes the same string has to go into a Bash argument, a Vim command, or a C 
 
 ```
 
-Once `raplace.toml` starts getting crowded, make a `.raplace/` directory. I can keep palette values in `palette.toml`, help strings in `help.toml`, and give the project’s main config a home at `.raplace/config.toml`. Raplace reads the main config first. In an ordinary project directory it’s called `raplace.toml`. Inside `.raplace/` it’s called `config.toml`. Projects with no local config can fall back to `~/.config/raplace/config.toml`.
+Once `raplace.toml` starts getting crowded, make a `.raplace/` directory. I can keep palette values in `palette.toml`, help strings in `help.toml`, and give the project’s main config a home at `.raplace/config.toml`. Raplace reads the main config first. In an ordinary project directory it’s called `raplace.toml`. Inside `.raplace/` it’s called `config.toml`. Projects with no local config can fall back to `~/.config/raplace/config.toml` and then `~/.raplace/config.toml`.
 
 If you create `.raplace/` alongside `raplace.toml`, Raplace offers to move the main file into `.raplace/config.toml`. A `raplace.toml` already inside `.raplace/` gets the same offer. Type `y` and press Enter to move it and keep going. Enter on its own, `n`, or closed stdin stops the run. If two files could be the main config, move or remove one before running again.
 
@@ -91,7 +93,7 @@ Run `raplace hook --install` to refresh generated files on commit, checkout, mer
 
 ## The tarball is because of Windows
 
-Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run puts an index and an uncompressed tarball under `build/raplace/`. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Raplace uses every available logical CPU by default. Set `RAPLACE_TEMPLATING_CORES` to a positive worker count if you want to give the rest of your build some room. `--jobs` overrides it for a single invocation.
+Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run puts an index and an uncompressed tarball under `build/raplace/`. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Raplace uses every available logical CPU by default. Set `RAPLACE_TEMPLATING_JOBS` to a positive worker count if you want to give the rest of your build some room. `--jobs` overrides it for a single invocation.
 
 Raplace keeps the archive reads in disk order, then sorts the render queue with the same function it uses for config fragments. Templates use repository-relative paths with `/` separators as their hash input. The queue order is repeatable across machines. Workers finish whenever they’re done.
 
