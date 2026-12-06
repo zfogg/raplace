@@ -110,7 +110,7 @@ static char *copy_name(const struct palette *config) {
 }
 ```
 
-`tocstruct` emits the initializer without a type. For an expression inside a function, put a C type in front of it to make a compound literal, as in `(struct palette){{ options | tocstruct }}`. Jinja can pass positional or keyword arguments to filters that accept them. `tocstruct` takes the value alone because storage and field types come from the C declaration. [MiniJinja filter syntax](https://docs.rs/minijinja/2.24.0/minijinja/filters/index.html)
+`tocstruct` emits the initializer without a type. For an expression inside a function, put a C type in front of it to make a compound literal, as in `(struct palette){{ options | tocstruct }}`. Pass `buffers={"label": 16}` to check the space for the NUL before C compilation. For intentional byte arrays, add `nonstring=["label"]` to generate explicit byte elements. [Template language reference](template-language-reference.md#what-raplace-adds)
 
 Strings emit C string literals with non-ASCII UTF-8 bytes escaped. Booleans emit `1` or `0`, and `none` emits `0`, which also works for null pointer fields. Use numeric lists for byte arrays whose contents or lengths you want to spell out explicitly. Member names must be ASCII C identifiers. Raplace rejects missing values, non-finite numbers, and integers outside the signed and unsigned 64-bit ranges. The C compiler checks the declared fields and any conversions to their destination types.
 
@@ -127,7 +127,7 @@ raplace render --config-file settings.toml --config-dir config
 raplace render --config-file '~/.raplace/config.toml'
 ```
 
-Paths in configs are relative to the project root. An import path beginning with `~/` is relative to your home directory. With no project config and no explicit flags, Raplace tries `~/.config/raplace/config.toml` and then `~/.raplace/config.toml`.
+Paths in configs are relative to the project root. An import path beginning with `~/` is relative to your home directory. Raplace loads your user configs after the project, then system configs. The [config reference lists the paths for each platform](config-file-reference.md#user-and-system-layers).
 
 Some values are already in the right file. Point `[data]` at JSON or TOML to use its structure in a loop or lookup. Point `[import]` at a public certificate to get all of its text, including its final newline. The dotenv layers apply after these values.
 

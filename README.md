@@ -10,6 +10,8 @@ The [Raplace guide](docs/guide.md) walks through the first render, binary import
 
 The [configuration file reference](docs/config-file-reference.md) covers every TOML key, its default, and how it merges with other files.
 
+The [template language reference](docs/template-language-reference.md) covers MiniJinja syntax, Raplace's custom filters, and how the three encoding modes affect templates.
+
 ## Try it with two palettes
 
 ```sh
@@ -68,13 +70,15 @@ Sometimes the same string has to go into a Bash argument, a Vim command, or a C 
 
 ```
 
-Once `raplace.toml` starts getting crowded, make a `.raplace/` directory. I can keep palette values in `palette.toml`, help strings in `help.toml`, and give the project’s main config a home at `.raplace/config.toml`. Raplace reads the main config first. In an ordinary project directory it’s called `raplace.toml`. Inside `.raplace/` it’s called `config.toml`. Projects with no local config can fall back to `~/.config/raplace/config.toml` and then `~/.raplace/config.toml`.
+Once `raplace.toml` starts getting crowded, make a `.raplace/` directory. I can keep palette values in `palette.toml`, help strings in `help.toml`, and give the project’s main config a home at `.raplace/config.toml`. Raplace reads the project's main config first. In an ordinary project directory it’s called `raplace.toml`. Inside `.raplace/` it’s called `config.toml`. User and system configuration files load after the project, in that order.
 
 If you create `.raplace/` alongside `raplace.toml`, Raplace offers to move the main file into `.raplace/config.toml`. A `raplace.toml` already inside `.raplace/` gets the same offer. Type `y` and press Enter to move it and keep going. Enter on its own, `n`, or closed stdin stops the run. If two files could be the main config, move or remove one before running again.
 
 The rest of the top-level `.toml` files are sorted by a keyed BLAKE3 hash of their names relative to the config directory, such as `palette.toml`. Raplace derives the key from the ASCII bytes `raplace` and a fixed context string. It normalizes names to Unicode NFC and breaks hash ties by normalized filename. Tables merge, later values win, and `[[template]]` entries accumulate. Paths inside every file are relative to the project root.
 
 Use `raplace render --config-file raplace.toml` or `raplace render --config-dir .raplace/` to choose your inputs explicitly. Pass both to load the file before the directory. `raplace --create-config` prints a starter to stdout. `raplace --create-config raplace.toml` writes it and asks `[y/N]` if the file already exists.
+
+Run `raplace render` from any subdirectory. Raplace walks up to the nearest project config. Use `raplace render --no-project` to work with user and system config only. The [configuration reference](docs/config-file-reference.md#user-and-system-layers) lists platform paths and `config.d/` rules.
 
 ## Let the build and Git run it
 
