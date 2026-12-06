@@ -186,6 +186,7 @@ pub struct Values {
     text: Map<String, Value>,
     structured: BTreeMap<String, Data>,
     binary: BTreeMap<String, Vec<u8>>,
+    has_config_value: bool,
 }
 
 struct Data {
@@ -195,8 +196,8 @@ struct Data {
 }
 
 impl Values {
-    pub fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.structured.is_empty() && self.binary.is_empty()
+    pub fn has_config_value(&self) -> bool {
+        self.has_config_value
     }
 
     pub fn digest(&self, encoding: Encoding) -> Result<String> {
@@ -298,6 +299,8 @@ struct Source {
     output: PathBuf,
 }
 
+pub struct Sources(Vec<Source>);
+
 fn sources() -> Vec<Source> {
     vec![Source {
         root: "template".into(),
@@ -327,6 +330,10 @@ pub fn text(path: &Path) -> Result<String> {
 }
 
 impl Config {
+    pub fn take_sources(&mut self) -> Sources {
+        Sources(std::mem::take(&mut self.template))
+    }
+
     pub fn root(cli: &crate::Cli) -> Result<PathBuf> {
         let start = cli.root.canonicalize()?;
         ensure!(
@@ -427,7 +434,9 @@ impl Config {
                 }
             }
         }
-        for layer in self.env.iter().chain(overlay) {
+        let mut has_config_value =
+            !values.is_empty() || !structured.is_empty() || !binary.is_empty();
+        for (index, layer) in self.env.iter().chain(overlay).enumerate() {
             let explicit = overlay.contains(layer);
             let path = root.join(layer);
             let file = match fs::File::open(&path) {
@@ -441,6 +450,7 @@ impl Config {
                 // Dotenv parser errors can contain the input line, including credentials.
                 let (key, value) = pair
                     .map_err(|_| anyhow::anyhow!("invalid dotenv syntax in {}", path.display()))?;
+                has_config_value |= index < self.env.len();
                 binary.remove(&key);
                 structured.remove(&key);
                 values.insert(key, Value::String(value));
@@ -450,9 +460,12 @@ impl Config {
             text: values,
             structured,
             binary,
+            has_config_value,
         })
     }
+}
 
+impl Sources {
     pub fn discover(
         &self,
         root: &Path,
@@ -460,7 +473,7 @@ impl Config {
         output: &Path,
     ) -> Result<BTreeMap<PathBuf, PathBuf>> {
         let groups: Result<Vec<_>> = self
-            .template
+            .0
             .par_iter()
             .map(|source| {
                 relative(&source.root)?;

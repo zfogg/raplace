@@ -48,6 +48,8 @@ static struct settings option = {{ value | tocstruct(buffers={"label": 3, "tag":
 
 The filter emits an initializer, so the C declaration still determines types and storage. `const char *` may point at a literal. `char[N]` stores its own bytes. A writable pointer that owns a copy needs runtime allocation and cleanup. Make the capacity passed to `buffers` agree with the actual C declaration. For an independent compiler check, use `sizeof` and a static assertion. [C examples and storage rules](guide.md#use-the-same-data-in-c)
 
+Recent Clang and GCC support `[[gnu::nonstring]]` on character arrays and pointers in C23 mode. It is a compiler-specific declaration attribute, so use `__has_attribute(nonstring)` if you choose to put it in a portable header. Raplace's `nonstring` option emits octal character constants and works without the attribute on Clang, GCC, and MSVC. [Clang attribute reference](https://clang.llvm.org/docs/AttributeReference.html#nonstring)
+
 ## Render encoding
 
 The CLI selects source and output encoding with `--encoding=utf8`, `--encoding=ascii`, or `--encoding=binary`. UTF-8 is the default. ASCII mode validates sources and generated outputs as bytes below `0x80`. Binary mode preserves arbitrary source and imported bytes, including NULs, while ASCII Jinja tags still select substitutions. String lengths and slicing in binary mode count bytes. Use raw blocks for literal source regions that contain delimiters, or import the bytes and interpolate them directly. [Import syntax](config-file-reference.md#import)

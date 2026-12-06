@@ -46,7 +46,7 @@ Raplace looks for these layers after the project even when you select the projec
 
 Raplace looks for absolute paths in the platform variables. Each physical config file is read once. Paths inside these files follow the same project-root and home-relative rules as paths in project configs.
 
-Use `raplace render --no-project` outside a project to skip the ancestor search and all project configs. Raplace requires at least one user or system config file and at least one value in the resulting template context. In this mode, relative paths resolve from the working directory or from `--root`. `--no-project` conflicts with `--config-file` and `--config-dir`.
+Use `raplace render --no-project` outside a project to skip the ancestor search and all project configs. Raplace requires at least one user or system config file and at least one value supplied by those configs or their dotenv layers. A CLI `--env` file alone does not satisfy that requirement. In this mode, relative paths resolve from the working directory or from `--root`. `--no-project` conflicts with `--config-file` and `--config-dir`.
 
 `--config-file` (alias `--config`) selects a file. Selecting `raplace.toml` or a main candidate inside `.raplace/` uses the managed discovery and migration rules there. An ordinary file such as `settings.toml` loads by itself. `--config-dir` selects a directory. A directory named `.raplace` uses the managed rules. An ordinary directory loads its direct TOML files as fragments with no special main filename. With both flags, the file or its managed group loads before the directory or its group. The same path is loaded once.
 

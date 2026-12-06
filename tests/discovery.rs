@@ -80,6 +80,15 @@ fn searches_ancestors_and_resolves_paths_from_the_nearest_project() {
     );
     assert!(!cwd.join("result").exists());
     assert!(!outer.join("result").exists());
+
+    let sibling = outer.join("other/deep");
+    fs::create_dir_all(&sibling).unwrap();
+    write(&outer, "template/outer.j2", "outer mapping: {{ fragment }}");
+    assert_status(render(&sibling, &home, &[]), None);
+    assert_eq!(
+        fs::read_to_string(outer.join("outer")).unwrap(),
+        "outer mapping: x"
+    );
 }
 
 #[test]
@@ -96,6 +105,11 @@ fn no_project_requires_config_and_values_and_ignores_project_markers() {
     assert_status(render(&cwd, &home, &[]), Some("no project config found"));
     assert_status(
         render(&cwd, &home, &["--no-project"]),
+        Some("needs at least one template variable"),
+    );
+    write(&cwd, "override.env", "global='cli only'\n");
+    assert_status(
+        render(&cwd, &home, &["--no-project", "--env", "override.env"]),
         Some("needs at least one template variable"),
     );
     write(
@@ -116,5 +130,43 @@ fn no_project_requires_config_and_values_and_ignores_project_markers() {
             &["--no-project", "--config-file", "raplace.toml"],
         ),
         Some("cannot be used with"),
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_cli_merges_program_data_fragments_after_roaming_config() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let home = temp.path().join("home");
+    write(
+        &project,
+        "raplace.toml",
+        "[value]\nproject = 'local'\nselected = 'local'\n",
+    );
+    write(
+        &project,
+        "template/result.j2",
+        "{{ project }} {{ user }} {{ selected }}",
+    );
+    write(
+        &home,
+        "appdata/raplace/config.toml",
+        "[value]\nuser = 'roaming'\nselected = 'roaming'\n",
+    );
+    write(
+        &home,
+        "system/raplace/config.toml",
+        "[value]\nselected = 'system'\n",
+    );
+    write(
+        &home,
+        "system/raplace/config.d/override.toml",
+        "[value]\nselected = 'system fragment'\n",
+    );
+    assert_status(render(&project, &home, &[]), None);
+    assert_eq!(
+        fs::read_to_string(project.join("result")).unwrap(),
+        "local roaming system fragment"
     );
 }

@@ -7,10 +7,10 @@ use anyhow::{Context, Result, bail, ensure};
 use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use rayon::prelude::*;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufReader, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -93,10 +93,72 @@ enum PriorOutput {
     Checked(Option<Stamp>),
 }
 
+struct Rendered<'a> {
+    source: &'a PathBuf,
+    entry: &'a cache::Entry,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    stamp: Option<Stamp>,
+    parent_exists: bool,
+}
+
+type Published = (PathBuf, Option<Stamp>, [u8; 32]);
+
+impl Rendered<'_> {
+    fn publish(&self) -> Result<Published> {
+        let digest = *blake3::hash(&self.bytes).as_bytes();
+        let same = match self
+            .entry
+            .rendered
+            .filter(|_| self.stamp.is_some() && self.stamp == self.entry.output)
+        {
+            Some(previous) => previous == digest,
+            None => {
+                self.stamp
+                    .as_ref()
+                    .is_some_and(|stamp| stamp.size() == self.bytes.len() as u64)
+                    && fs::read(&self.path).is_ok_and(|existing| existing == self.bytes)
+            }
+        };
+        if !same {
+            if self.parent_exists {
+                write_in(self.path.parent().unwrap(), &self.path, &self.bytes)?;
+            } else {
+                write(&self.path, &self.bytes)?;
+            }
+        }
+        Ok((self.source.clone(), Stamp::read(&self.path)?, digest))
+    }
+}
+
+fn publish_all(rendered: &[Rendered<'_>]) -> Result<Vec<Published>> {
+    if !cfg!(target_os = "linux") {
+        return rendered.par_iter().map(Rendered::publish).collect();
+    }
+    // Linux serializes directory changes. Limit the number of workers renaming
+    // into a single directory while keeping unrelated directories independent.
+    let mut directories = BTreeMap::<&Path, Vec<&Rendered<'_>>>::new();
+    for job in rendered {
+        directories
+            .entry(job.path.parent().unwrap())
+            .or_default()
+            .push(job);
+    }
+    let lanes = directories
+        .values()
+        .flat_map(|jobs| jobs.chunks(jobs.len().div_ceil(4)))
+        .collect::<Vec<_>>();
+    let results: Result<Vec<Vec<_>>> = lanes
+        .into_par_iter()
+        .map(|jobs| jobs.iter().map(|job| job.publish()).collect())
+        .collect();
+    Ok(results?.into_iter().flatten().collect())
+}
+
 pub fn run(cli: &Cli) -> Result<()> {
     let root = Config::root(cli)?;
     let home = std::env::home_dir();
-    let config = Config::load(
+    let mut config = Config::load(
         &root,
         cli.config_file.as_deref(),
         cli.config_dir.as_deref(),
@@ -105,6 +167,7 @@ pub fn run(cli: &Cli) -> Result<()> {
         &mut std::io::stdin().lock(),
         &mut std::io::stderr().lock(),
     )?;
+    let sources = config.take_sources();
     let output = root.join(&cli.output);
     fs::create_dir_all(&output)?;
     let output = output.canonicalize()?;
@@ -112,14 +175,26 @@ pub fn run(cli: &Cli) -> Result<()> {
     fs::create_dir_all(&directory)?;
     let directory = directory.canonicalize()?;
     let cache = Cache::open(&directory, &root, &output)?;
-    let sources = config.discover(&root, &directory, &output)?;
-    let context = config.context(&root, &cli.env, home.as_deref())?;
-    ensure!(
-        !cli.no_project || !context.is_empty(),
-        "--no-project needs at least one template variable from configuration or dotenv values"
+    let (context, index) = rayon::join(
+        || {
+            let context = config.context(&root, &cli.env, home.as_deref())?;
+            ensure!(
+                !cli.no_project || context.has_config_value(),
+                "--no-project needs at least one template variable from user or system configuration"
+            );
+            let digest = context.digest(cli.encoding)?;
+            Ok((context, digest))
+        },
+        || {
+            cache.refresh(
+                &root,
+                &output,
+                sources.discover(&root, &directory, &output)?,
+            )
+        },
     );
-    let digest = context.digest(cli.encoding)?;
-    let mut index = cache.refresh(&root, &output, sources)?;
+    let (context, digest) = context?;
+    let mut index = index?;
     let stale: Result<Vec<_>> = index
         .entries
         .par_iter()
@@ -196,41 +271,22 @@ pub fn run(cli: &Cli) -> Result<()> {
             let value = engine
                 .render_str(&template, &values)
                 .with_context(|| format!("rendering {}", source.display()))?;
-            let value = cli
+            let bytes = cli
                 .encoding
                 .output(value)
                 .with_context(|| format!("encoding output for {}", source.display()))?;
-            Ok((source, entry, path, value, stamp, parent_exists))
+            Ok(Rendered {
+                source,
+                entry,
+                path,
+                bytes,
+                stamp,
+                parent_exists,
+            })
         })
         .collect();
     let rendered = rendered.into_iter().collect::<Result<Vec<_>>>()?;
-    let written: Result<Vec<_>> = rendered
-        .into_par_iter()
-        .map(|(source, entry, path, value, stamp, parent_exists)| {
-            let digest = *blake3::hash(&value).as_bytes();
-            let same = match entry
-                .rendered
-                .filter(|_| stamp.is_some() && stamp == entry.output)
-            {
-                Some(previous) => previous == digest,
-                None => {
-                    stamp
-                        .as_ref()
-                        .is_some_and(|stamp| stamp.size() == value.len() as u64)
-                        && fs::read(&path).is_ok_and(|existing| existing == value)
-                }
-            };
-            if !same {
-                if parent_exists {
-                    write_in(path.parent().unwrap(), &path, &value)?;
-                } else {
-                    write(&path, &value)?;
-                }
-            }
-            Ok((source.clone(), Stamp::read(&path)?, digest))
-        })
-        .collect();
-    for (source, stamp, digest) in written? {
+    for (source, stamp, digest) in publish_all(&rendered)? {
         let entry = index.entries.get_mut(&source).unwrap();
         entry.output = stamp;
         entry.rendered = Some(digest);

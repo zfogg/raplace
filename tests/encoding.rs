@@ -156,6 +156,27 @@ fn base64_from_files_and_toml_supports_all_three_encodings() {
 }
 
 #[test]
+fn binary_decodes_escaped_unicode_in_nested_data() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::create_dir(root.join("template")).unwrap();
+    fs::write(
+        root.join("raplace.toml"),
+        "[data]\njson = 'data.json'\ntoml = 'data.toml'\n",
+    )
+    .unwrap();
+    fs::write(root.join("data.json"), br#"{"\u00e9":["\ud83d\ude00"]}"#).unwrap();
+    fs::write(root.join("data.toml"), br#"value = "\U000000e9""#).unwrap();
+    fs::write(
+        root.join("template/result.j2"),
+        b"{{ json['\xc3\xa9'][0] }}|{{ toml.value }}",
+    )
+    .unwrap();
+    success(raplace(root).arg("--encoding=binary").output().unwrap());
+    assert_eq!(fs::read(root.join("result")).unwrap(), "😀|é".as_bytes());
+}
+
+#[test]
 fn base64_imports_reject_bad_input_and_mismatched_text_encodings() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
