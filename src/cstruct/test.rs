@@ -238,3 +238,67 @@ int main(void) { return memchr(value.name, '\0', sizeof value.name) != NULL; }
             .success()
     );
 }
+
+#[test]
+fn validates_c_string_capacities_and_intentional_byte_arrays() {
+    let data = Value::from_serialize(json!({"label": "é", "tag": "raw"}));
+    let template = "{{ data | tocstruct(buffers={'label': 3, 'tag': 3}, nonstring=['tag']) }}";
+    let initializer = render(template, data.clone()).unwrap();
+    assert_eq!(
+        initializer,
+        r#"{ .label = "\303\251", .tag = { '\162', '\141', '\167' } }"#
+    );
+    for (template, message) in [
+        (
+            "{{ data | tocstruct(buffers={'label': 2}) }}",
+            "including the terminating NUL",
+        ),
+        (
+            "{{ data | tocstruct(buffers={'tag': 2}, nonstring=['tag']) }}",
+            "capacity is 2",
+        ),
+        (
+            "{{ data | tocstruct(nonstring=['tag']) }}",
+            "needs a capacity",
+        ),
+        (
+            "{{ data | tocstruct(buffers={'absent': 5}) }}",
+            "missing from the initializer",
+        ),
+        (
+            "{{ data | tocstruct(buffers={'tag': 0}) }}",
+            "needs a positive capacity",
+        ),
+        (
+            "{{ {'tag': '\\u0000'} | tocstruct(buffers={'tag': 2}) }}",
+            "embedded NUL",
+        ),
+    ] {
+        let error = render(template, data.clone()).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+    let Some(compiler) = compiler() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let source = format!(
+        r#"
+#include <string.h>
+struct settings {{ char label[3]; char tag[3]; }};
+static const struct settings value = {initializer};
+int main(void) {{
+    return value.label[2] != 0 || memcmp(value.tag, "raw", sizeof value.tag) != 0;
+}}
+"#
+    );
+    let compiled = compile(compiler, dir.path(), &source, true);
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    assert!(
+        Command::new(dir.path().join("test.exe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+}

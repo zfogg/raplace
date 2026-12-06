@@ -1,11 +1,103 @@
 use crate::encoding::Encoding;
-use minijinja::{Environment, Error, ErrorKind, Value, value::ValueKind};
-use std::fmt::Write;
+use minijinja::{
+    Environment, Error, ErrorKind, Value,
+    value::{Kwargs, ValueKind, ViaDeserialize},
+};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
+
+#[derive(Default)]
+struct Buffers {
+    capacities: BTreeMap<String, usize>,
+    nonstrings: BTreeSet<String>,
+}
+
+impl Buffers {
+    fn parse(value: &Value, args: Kwargs) -> Result<Self, Error> {
+        let capacities: Option<ViaDeserialize<BTreeMap<String, usize>>> = args.get("buffers")?;
+        let nonstrings: Option<ViaDeserialize<BTreeSet<String>>> = args.get("nonstring")?;
+        args.assert_all_used()?;
+        let capacities = capacities.map_or_else(BTreeMap::new, |value| value.0);
+        let nonstrings = nonstrings.map_or_else(BTreeSet::new, |value| value.0);
+        for key in &nonstrings {
+            if !capacities.contains_key(key) {
+                return Err(invalid(format!(
+                    "nonstring member {key:?} needs a capacity in buffers"
+                )));
+            }
+        }
+        for (key, capacity) in &capacities {
+            if *capacity == 0 {
+                return Err(invalid(format!(
+                    "C buffer {key:?} needs a positive capacity"
+                )));
+            }
+            if value.kind() != ValueKind::Map || value.get_attr(key)?.is_undefined() {
+                return Err(invalid(format!(
+                    "C buffer {key:?} is missing from the initializer"
+                )));
+            }
+        }
+        Ok(Self {
+            capacities,
+            nonstrings,
+        })
+    }
+
+    fn write(
+        &self,
+        output: &mut String,
+        key: &str,
+        value: &Value,
+        encoding: Encoding,
+    ) -> Result<bool, Error> {
+        let Some(&capacity) = self.capacities.get(key) else {
+            return Ok(false);
+        };
+        let bytes = string_bytes(value, encoding)?;
+        let nonstring = self.nonstrings.contains(key);
+        let required = bytes.len() + usize::from(!nonstring);
+        if required > capacity {
+            let nul = if nonstring {
+                ""
+            } else {
+                " including the terminating NUL"
+            };
+            return Err(invalid(format!(
+                "C buffer {key:?} needs {required} bytes{nul}, capacity is {capacity}"
+            )));
+        }
+        if !nonstring {
+            if bytes.contains(&0) {
+                return Err(invalid(format!(
+                    "C string buffer {key:?} contains an embedded NUL"
+                )));
+            }
+            quoted(output, &bytes);
+        } else if bytes.is_empty() {
+            output.push_str("{0}");
+        } else {
+            output.push_str("{ ");
+            for (index, byte) in bytes.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                write!(output, "'\\{byte:03o}'").unwrap();
+            }
+            output.push_str(" }");
+        }
+        Ok(true)
+    }
+}
 
 pub fn register(engine: &mut Environment<'_>, encoding: Encoding) {
-    engine.add_filter("tocstruct", move |value: Value| {
+    engine.add_filter("tocstruct", move |value: Value, args: Kwargs| {
+        let buffers = Buffers::parse(&value, args)?;
         let mut output = String::new();
-        initializer(&mut output, value, encoding)?;
+        initializer(&mut output, value, encoding, Some(&buffers))?;
         Ok::<_, Error>(output)
     });
 }
@@ -14,7 +106,12 @@ fn invalid(message: impl Into<std::borrow::Cow<'static, str>>) -> Error {
     Error::new(ErrorKind::InvalidOperation, message)
 }
 
-fn initializer(output: &mut String, value: Value, encoding: Encoding) -> Result<(), Error> {
+fn initializer(
+    output: &mut String,
+    value: Value,
+    encoding: Encoding,
+    buffers: Option<&Buffers>,
+) -> Result<(), Error> {
     match value.kind() {
         ValueKind::Map | ValueKind::Seq => {
             let map = value.kind() == ValueKind::Map;
@@ -36,32 +133,39 @@ fn initializer(output: &mut String, value: Value, encoding: Encoding) -> Result<
                         return Err(invalid(format!("invalid C struct member name {name:?}")));
                     }
                     write!(output, ".{name} = ").unwrap();
-                    value.get_item(&item)?
+                    let member = value.get_item(&item)?;
+                    if let Some(buffers) = buffers
+                        && buffers.write(output, name, &member, encoding)?
+                    {
+                        continue;
+                    }
+                    member
                 } else {
                     item
                 };
-                initializer(output, field, encoding)?;
+                initializer(output, field, encoding, None)?;
             }
             output.push_str(" }");
         }
-        ValueKind::String => {
-            let text = value.as_str().unwrap();
-            if encoding == Encoding::Binary {
-                let bytes = encoding
-                    .output(text.to_owned())
-                    .map_err(|error| invalid(error.to_string()))?;
-                quoted(output, &bytes);
-            } else {
-                quoted(output, text.as_bytes());
-            }
-        }
-        ValueKind::Bytes => quoted(output, value.as_bytes().unwrap()),
+        ValueKind::String | ValueKind::Bytes => quoted(output, &string_bytes(&value, encoding)?),
         ValueKind::Bool => output.push(if value.is_true() { '1' } else { '0' }),
         ValueKind::None => output.push('0'),
         ValueKind::Number => number(output, value)?,
         kind => return Err(invalid(format!("cannot make a C initializer from {kind}"))),
     }
     Ok(())
+}
+
+fn string_bytes(value: &Value, encoding: Encoding) -> Result<Cow<'_, [u8]>, Error> {
+    match value.kind() {
+        ValueKind::String if encoding == Encoding::Binary => Ok(Cow::Owned(
+            encoding
+                .output(value.as_str().unwrap().to_owned())
+                .map_err(|error| invalid(error.to_string()))?,
+        )),
+        ValueKind::String | ValueKind::Bytes => Ok(Cow::Borrowed(value.as_bytes().unwrap())),
+        _ => Err(invalid("C character buffers require a string or bytes")),
+    }
 }
 
 fn number(output: &mut String, value: Value) -> Result<(), Error> {
