@@ -98,6 +98,13 @@ pub(super) fn paths(
     {
         result.push(path);
     }
+    if result.is_empty()
+        && implicit
+        && let Some(home) = home
+        && present(&home.join(DIRECTORY))?
+    {
+        result.extend(project_paths(home, &mut confirm)?);
+    }
     if result.is_empty() {
         bail!("no Raplace configuration found for {}", root.display());
     }

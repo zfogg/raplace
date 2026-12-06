@@ -34,7 +34,7 @@ fn fixtures_pin_config_order_and_main_precedence() -> Result<()> {
             .map(|path| path.file_name().unwrap().to_str().unwrap())
             .collect();
         assert_eq!(filenames, expected, "{scenario}");
-        let context = load(&root, None, None)?.context(&root, &[])?;
+        let context = load(&root, None, None)?.context(&root, &[], None)?.text;
         assert_eq!(context["choice"], winner, "{scenario}");
         if scenario == "order" {
             assert_eq!(context["keep"], "from main");
@@ -56,7 +56,10 @@ fn home_fixture_is_the_fallback_and_can_be_selected_explicitly() -> Result<()> {
             &mut Cursor::new(b""),
             &mut Vec::new(),
         )?;
-        assert_eq!(config.context(empty.path(), &[])?["choice"], "home");
+        assert_eq!(
+            config.context(empty.path(), &[], None)?.text["choice"],
+            "home"
+        );
     }
     let local = Config::load(
         &fixture("root"),
@@ -66,7 +69,10 @@ fn home_fixture_is_the_fallback_and_can_be_selected_explicitly() -> Result<()> {
         &mut Cursor::new(b""),
         &mut Vec::new(),
     )?;
-    assert_eq!(local.context(empty.path(), &[])?["choice"], "root");
+    assert_eq!(
+        local.context(empty.path(), &[], None)?.text["choice"],
+        "root"
+    );
     Ok(())
 }
 
@@ -83,6 +89,26 @@ fn invalid_fixture_names_the_bad_fragment() {
 }
 
 #[test]
+fn local_import_configuration_replaces_the_full_import() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    fs::create_dir(root.join(".raplace"))?;
+    fs::write(
+        root.join(".raplace/config.toml"),
+        "[import]\nkey = { path = 'missing.bin', encoding = 'binary' }\n",
+    )?;
+    fs::write(
+        root.join(".raplace/extra.toml"),
+        "[import]\nkey = { base64 = '/w==' }\n",
+    )?;
+    let config = load(root, None, None)?;
+    let values = config.context(root, &[], None)?;
+    assert_eq!(values.binary["key"], [0xff]);
+    assert!(values.text.is_empty());
+    Ok(())
+}
+
+#[test]
 fn explicit_file_and_default_discovery() -> Result<()> {
     let project = tempfile::tempdir()?;
     let root = project.path();
@@ -91,13 +117,15 @@ fn explicit_file_and_default_discovery() -> Result<()> {
     fs::write(root.join(".raplace/site.toml"), "[value]\nname = 'site'\n")?;
     fs::write(root.join("other.toml"), "[value]\nname = 'other'\n")?;
     assert_eq!(
-        load(root, None, None)?.context(root, &[])?,
-        json!({"name": "site"})
+        load(root, None, None)?.context(root, &[], None)?.text,
+        *json!({"name": "site"}).as_object().unwrap()
     );
     for file in [PathBuf::from("other.toml"), root.join("other.toml")] {
         assert_eq!(
-            load(root, Some(&file), None)?.context(root, &[])?,
-            json!({"name": "other"})
+            load(root, Some(&file), None)?
+                .context(root, &[], None)?
+                .text,
+            *json!({"name": "other"}).as_object().unwrap()
         );
     }
     assert!(load(root, Some(Path::new("missing.toml")), None).is_err());
@@ -135,12 +163,14 @@ fn fragments_merge_in_order_and_preserve_repository_relative_imports() -> Result
             .collect::<Vec<_>>(),
         [Path::new("two"), Path::new("one")]
     );
-    let context = config.context(root, &[])?;
+    let context = config.context(root, &[], None)?.text;
     assert_eq!(
-        context,
+        Value::Object(context),
         json!({"group": {"choice": "first", "extra": true}, "certificate": "one\ntwo\n", "ENV_VALUE": "local"})
     );
-    let both = load(root, Some(Path::new("raplace.toml")), dir)?.context(root, &[])?;
+    let both = load(root, Some(Path::new("raplace.toml")), dir)?
+        .context(root, &[], None)?
+        .text;
     assert_eq!(both["base"], true);
     assert_eq!(
         both["group"],
@@ -196,8 +226,10 @@ fn starter_prints_and_creates_a_valid_toml_file() -> Result<()> {
     assert_eq!(fs::read(&path)?, STARTER.as_bytes());
     assert!(output.is_empty() && prompt.is_empty());
     assert_eq!(
-        load(root, Some(&path), None)?.context(root, &[])?,
-        json!({"project": "example"})
+        load(root, Some(&path), None)?
+            .context(root, &[], None)?
+            .text,
+        *json!({"project": "example"}).as_object().unwrap()
     );
     Ok(())
 }

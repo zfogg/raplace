@@ -8,6 +8,7 @@ repository = "https://github.com/zfogg/raplace"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 blake3 = "1"
 clap = { version = "4.5", features = ["derive"] }
 dotenvy = "0.15"

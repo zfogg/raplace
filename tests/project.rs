@@ -130,7 +130,7 @@ cmake_minimum_required(VERSION 3.20)
 project(check NONE)
 include(Raplace.cmake)
 raplace_add_target(templates EXECUTABLE "$ENV{CHECK_RAPLACE}"
-  CONFIG_FILE base.toml CONFIG_DIR "config dir" OUTPUTS input.txt)
+  CONFIG_FILE base.toml CONFIG_DIR "config dir" ENCODING ascii OUTPUTS input.txt)
 add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/consumer.txt"
   COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_BINARY_DIR}/generated/input.txt" "${CMAKE_BINARY_DIR}/consumer.txt"
   DEPENDS "${CMAKE_BINARY_DIR}/generated/input.txt")
@@ -163,6 +163,9 @@ add_dependencies(consumer templates)
     assert_eq!(modified(), timestamp);
     write(dir, ".env.local", "text=updated\n");
     build();
+    assert_eq!(text(dir, "build/consumer.txt"), "updated");
+    write(dir, ".env.local", "text=café\n");
+    assert!(!run(dir, "cmake", &["--build", "build"]).status.success());
     assert_eq!(text(dir, "build/consumer.txt"), "updated");
     fs::remove_file(dir.join(".env.local")).unwrap();
     build();
@@ -208,6 +211,7 @@ fn git_hook_renders_without_staging() {
                 "hook base.toml",
                 "--config-dir",
                 "hook config",
+                "--encoding=ascii",
                 "hook",
                 "--install",
             ],
@@ -215,6 +219,7 @@ fn git_hook_renders_without_staging() {
     };
     install();
     install();
+    assert!(text(dir, ".hooks/pre-commit").contains("--encoding=ascii"));
     git(&[
         "add",
         ".gitignore",

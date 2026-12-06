@@ -3,10 +3,15 @@ use crate::{
     cache::{self, Cache, Stamp},
     config::Config,
 };
-use anyhow::{Context, Result, bail};
-use minijinja::{AutoEscape, Environment, UndefinedBehavior, Value};
+use anyhow::{Context, Result, bail, ensure};
+use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use rayon::prelude::*;
-use std::{collections::BTreeSet, fs, io::Write, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{BufReader, Write},
+    path::Path,
+};
 
 pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path
@@ -14,10 +19,33 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
+    write_in(dir, path, bytes)
+}
+
+#[cfg(not(windows))]
+fn write_in(dir: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(bytes)?;
     file.persist(path)
         .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn write_in(dir: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    // Open a regular file so publishing it needs only one rename, with no
+    // extra Windows call to clear the temporary-file attribute.
+    let mut temporary = tempfile::Builder::new().make_in(dir, |path| {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    })?;
+    temporary.write_all(bytes)?;
+    let (file, mut temporary) = temporary.into_parts();
+    drop(file);
+    fs::rename(&temporary, path).with_context(|| format!("writing {}", path.display()))?;
+    temporary.disable_cleanup(true);
     Ok(())
 }
 
@@ -37,10 +65,15 @@ pub(crate) fn environment() -> Environment<'static> {
     engine
 }
 
-fn check_parent(output: &Path, path: &Path) -> Result<()> {
-    for parent in path.ancestors().skip(1) {
+fn check_parent(output: &Path, path: &Path) -> Result<bool> {
+    for (depth, parent) in path.ancestors().skip(1).enumerate() {
+        if parent == output {
+            return Ok(depth == 0);
+        }
         match parent.canonicalize() {
-            Ok(resolved) if resolved == parent && resolved.starts_with(output) => return Ok(()),
+            Ok(resolved) if resolved == parent && resolved.starts_with(output) => {
+                return Ok(depth == 0);
+            }
             Ok(_) => bail!("generated file has a redirected parent: {}", path.display()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
@@ -56,11 +89,12 @@ fn check_parent(output: &Path, path: &Path) -> Result<()> {
 
 pub fn run(cli: &Cli) -> Result<()> {
     let root = cli.root.canonicalize()?;
+    let home = std::env::home_dir();
     let config = Config::load(
         &root,
         cli.config_file.as_deref(),
         cli.config_dir.as_deref(),
-        std::env::home_dir().as_deref(),
+        home.as_deref(),
         &mut std::io::stdin().lock(),
         &mut std::io::stderr().lock(),
     )?;
@@ -72,10 +106,8 @@ pub fn run(cli: &Cli) -> Result<()> {
     let directory = directory.canonicalize()?;
     let cache = Cache::open(&directory, &root, &output)?;
     let sources = config.discover(&root, &directory, &output)?;
-    let context = config.context(&root, &cli.env)?;
-    let digest = blake3::hash(&serde_json::to_vec(&context)?)
-        .to_hex()
-        .to_string();
+    let context = config.context(&root, &cli.env, home.as_deref())?;
+    let digest = context.digest(cli.encoding)?;
     let mut index = cache.refresh(&root, &output, sources)?;
     let stale: Result<Vec<_>> = index
         .entries
@@ -101,10 +133,11 @@ pub fn run(cli: &Cli) -> Result<()> {
     stale.sort_unstable_by_key(|(_, entry)| entry.offset);
     let mut pending = Vec::with_capacity(stale.len());
     if !stale.is_empty() {
-        let mut archive = cache.archive(&index)?;
+        let mut archive = BufReader::with_capacity(128 * 1024, cache.archive(&index)?);
+        let mut offset = 0;
         for (source, entry) in stale {
-            let bytes = cache::read(&mut archive, entry)?;
-            pending.push((source.clone(), entry.target.clone(), bytes));
+            let bytes = cache::read_next(&mut archive, &mut offset, entry)?;
+            pending.push((source, entry, bytes));
         }
     }
     let targets: BTreeSet<_> = index.entries.values().map(|entry| &entry.target).collect();
@@ -129,32 +162,64 @@ pub fn run(cli: &Cli) -> Result<()> {
     }
 
     let engine = environment();
-    let values = Value::from_serialize(context);
+    let values = context.template_values(cli.encoding)?;
     let pending = crate::order::sorted(pending, |(source, ..)| source)?;
+    ensure!(
+        pending.is_empty() || output.canonicalize()? == output,
+        "generated output directory was redirected: {}",
+        output.display()
+    );
     let rendered: Vec<Result<_>> = pending
         .into_par_iter()
-        .map(|(source, target, bytes)| {
-            let path = output.join(target);
-            check_parent(&output, &path)?;
-            Stamp::read(&path)?;
-            let template = std::str::from_utf8(&bytes)
+        .map(|(source, entry, bytes)| {
+            let path = output.join(&entry.target);
+            let parent_exists = check_parent(&output, &path)?;
+            let stamp = Stamp::read(&path)?;
+            let template = cli
+                .encoding
+                .source(&bytes)
                 .with_context(|| format!("reading {}", source.display()))?;
             let value = engine
-                .render_str(template, &values)
+                .render_str(&template, &values)
                 .with_context(|| format!("rendering {}", source.display()))?;
-            Ok((source, path, value))
+            let value = cli
+                .encoding
+                .output(value)
+                .with_context(|| format!("encoding output for {}", source.display()))?;
+            Ok((source, entry, path, value, stamp, parent_exists))
         })
         .collect();
     let rendered = rendered.into_iter().collect::<Result<Vec<_>>>()?;
     let written: Result<Vec<_>> = rendered
         .into_par_iter()
-        .map(|(source, path, value)| {
-            publish(&path, value.as_bytes())?;
-            Ok((source, Stamp::read(&path)?))
+        .map(|(source, entry, path, value, stamp, parent_exists)| {
+            let digest = *blake3::hash(&value).as_bytes();
+            let same = match entry
+                .rendered
+                .filter(|_| stamp.is_some() && stamp == entry.output)
+            {
+                Some(previous) => previous == digest,
+                None => {
+                    stamp
+                        .as_ref()
+                        .is_some_and(|stamp| stamp.size() == value.len() as u64)
+                        && fs::read(&path).is_ok_and(|existing| existing == value)
+                }
+            };
+            if !same {
+                if parent_exists {
+                    write_in(path.parent().unwrap(), &path, &value)?;
+                } else {
+                    write(&path, &value)?;
+                }
+            }
+            Ok((source.clone(), Stamp::read(&path)?, digest))
         })
         .collect();
-    for (source, stamp) in written? {
-        index.entries.get_mut(&source).unwrap().output = stamp;
+    for (source, stamp, digest) in written? {
+        let entry = index.entries.get_mut(&source).unwrap();
+        entry.output = stamp;
+        entry.rendered = Some(digest);
     }
     for path in remove {
         fs::remove_file(path)?;

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom},
+    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -18,6 +18,10 @@ pub struct Stamp {
 }
 
 impl Stamp {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
     pub fn read(path: &Path) -> Result<Option<Self>> {
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
@@ -45,6 +49,8 @@ pub struct Entry {
     pub input: Stamp,
     pub target: PathBuf,
     pub output: Option<Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered: Option<[u8; 32]>,
     pub offset: u64,
 }
 
@@ -131,15 +137,16 @@ impl<'a> Cache<'a> {
                         (0, Some(bytes))
                     }
                 };
-                let output = old
-                    .filter(|entry| entry.target == target)
-                    .and_then(|entry| entry.output.clone());
+                let previous = old.filter(|entry| entry.target == target);
+                let output = previous.and_then(|entry| entry.output.clone());
+                let rendered = previous.and_then(|entry| entry.rendered);
                 Ok((
                     path,
                     Entry {
                         input: stamp,
                         target,
                         output,
+                        rendered,
                         offset,
                     },
                     bytes,
@@ -178,7 +185,7 @@ impl<'a> Cache<'a> {
                 .prefix("source-")
                 .suffix(".tar")
                 .tempfile_in(self.dir)?;
-            let mut builder = tar::Builder::new(filename);
+            let mut builder = tar::Builder::new(ArchiveWriter::new(filename, 0));
             for (path, entry, bytes) in &mut checked {
                 let bytes = match bytes.take() {
                     Some(bytes) => bytes,
@@ -186,8 +193,8 @@ impl<'a> Cache<'a> {
                 };
                 append(&mut builder, path, entry, &bytes)?;
             }
-            index.end = builder.get_mut().stream_position()?;
-            let file = builder.into_inner()?;
+            index.end = builder.get_ref().offset;
+            let file = builder.into_inner()?.buffer.into_inner()?;
             file.as_file().sync_data()?;
             let (_, path) = file.keep()?;
             index.archive = path
@@ -201,14 +208,14 @@ impl<'a> Cache<'a> {
             let mut archive = archive.take().unwrap();
             // The published offsets all precede end, including after an interrupted append.
             archive.seek(SeekFrom::Start(index.end))?;
-            let mut builder = tar::Builder::new(archive);
+            let mut builder = tar::Builder::new(ArchiveWriter::new(archive, index.end));
             for (path, entry, bytes) in &mut checked {
                 if let Some(bytes) = bytes.take() {
                     append(&mut builder, path, entry, &bytes)?;
                 }
             }
-            index.end = builder.get_mut().stream_position()?;
-            let archive = builder.into_inner()?;
+            index.end = builder.get_ref().offset;
+            let archive = builder.into_inner()?.buffer.into_inner()?;
             archive.set_len(index.end + 1024)?;
             archive.sync_data()?;
         }
@@ -241,8 +248,34 @@ impl<'a> Cache<'a> {
     }
 }
 
-fn append<W: std::io::Write + Seek>(
-    builder: &mut tar::Builder<W>,
+struct ArchiveWriter<W: Write> {
+    buffer: BufWriter<W>,
+    offset: u64,
+}
+
+impl<W: Write> ArchiveWriter<W> {
+    fn new(file: W, offset: u64) -> Self {
+        Self {
+            buffer: BufWriter::with_capacity(128 * 1024, file),
+            offset,
+        }
+    }
+}
+
+impl<W: Write> Write for ArchiveWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.buffer.write(bytes)?;
+        self.offset += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.buffer.flush()
+    }
+}
+
+fn append<W: Write>(
+    builder: &mut tar::Builder<ArchiveWriter<W>>,
     path: &Path,
     entry: &mut Entry,
     bytes: &[u8],
@@ -253,7 +286,7 @@ fn append<W: std::io::Write + Seek>(
     header.set_entry_type(tar::EntryType::Regular);
     builder.append_data(&mut header, path, bytes)?;
     // The tar crate can insert a GNU long-name record before the regular header.
-    entry.offset = builder.get_mut().stream_position()? - entry.input.size.div_ceil(512) * 512;
+    entry.offset = builder.get_ref().offset - entry.input.size.div_ceil(512) * 512;
     Ok(())
 }
 
@@ -261,5 +294,21 @@ pub fn read(archive: &mut File, entry: &Entry) -> Result<Vec<u8>> {
     archive.seek(SeekFrom::Start(entry.offset))?;
     let mut bytes = vec![0; entry.input.size.try_into()?];
     archive.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub fn read_next(
+    archive: &mut BufReader<File>,
+    offset: &mut u64,
+    entry: &Entry,
+) -> Result<Vec<u8>> {
+    let distance = entry
+        .offset
+        .checked_sub(*offset)
+        .context("overlapping cache entries")?;
+    archive.seek_relative(distance.try_into()?)?;
+    let mut bytes = vec![0; entry.input.size.try_into()?];
+    archive.read_exact(&mut bytes)?;
+    *offset = entry.offset + entry.input.size;
     Ok(bytes)
 }

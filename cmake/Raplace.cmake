@@ -2,13 +2,13 @@ include_guard(GLOBAL)
 
 # raplace_add_target(<name> [ALL] [EXECUTABLE <path>] [SOURCE_DIR <dir>]
 #   [OUTPUT_DIR <dir>] [CACHE_DIR <dir>] [CONFIG_FILE <path>]
-#   [CONFIG_DIR <dir>] [ENV <path>...]
+#   [CONFIG_DIR <dir>] [ENCODING <utf8|ascii|binary>] [ENV <path>...]
 #   [OUTPUTS <file>...])
 #
 # OUTPUTS are relative to OUTPUT_DIR unless absolute. Declare the files consumed
 # by the generator, then add_dependencies(consumer <name>).
 function(raplace_add_target name)
-  cmake_parse_arguments(PARSE_ARGV 1 RAP "ALL" "EXECUTABLE;SOURCE_DIR;OUTPUT_DIR;CACHE_DIR;CONFIG;CONFIG_FILE;CONFIG_DIR" "ENV;OUTPUTS")
+  cmake_parse_arguments(PARSE_ARGV 1 RAP "ALL" "EXECUTABLE;SOURCE_DIR;OUTPUT_DIR;CACHE_DIR;CONFIG;CONFIG_FILE;CONFIG_DIR;ENCODING" "ENV;OUTPUTS")
   if(RAP_UNPARSED_ARGUMENTS OR RAP_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "Invalid arguments for raplace_add_target(${name})")
   endif()
@@ -40,6 +40,9 @@ function(raplace_add_target name)
   endif()
   if(RAP_CONFIG_DIR)
     list(APPEND command --config-dir "${RAP_CONFIG_DIR}")
+  endif()
+  if(RAP_ENCODING)
+    list(APPEND command "--encoding=${RAP_ENCODING}")
   endif()
   foreach(layer IN LISTS RAP_ENV)
     list(APPEND command --env "${layer}")

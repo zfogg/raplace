@@ -1,5 +1,6 @@
 mod cache;
 mod config;
+mod encoding;
 mod escape;
 mod hook;
 mod order;
@@ -34,9 +35,12 @@ struct Cli {
     /// Additional dotenv overlay, applied last (repeatable)
     #[arg(long, global = true)]
     env: Vec<PathBuf>,
-    /// Rendering workers (overrides RAPLACE_TEMPLATING_CORES)
+    /// Rendering workers (overrides RAPLACE_TEMPLATING_JOBS)
     #[arg(long, global = true)]
     jobs: Option<std::num::NonZeroUsize>,
+    /// Encoding of template sources and rendered files
+    #[arg(long, global = true, value_enum, default_value_t = encoding::Encoding::Utf8)]
+    encoding: encoding::Encoding,
     #[command(subcommand)]
     command: Option<Command>,
 }

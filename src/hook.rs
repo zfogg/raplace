@@ -37,6 +37,9 @@ pub fn run(cli: &Cli, install: bool) -> Result<()> {
     if let Some(jobs) = cli.jobs {
         script.push_str(&format!(" --jobs {jobs}"));
     }
+    if cli.encoding != crate::encoding::Encoding::Utf8 {
+        script.push_str(&format!(" --encoding={}", cli.encoding.name()));
+    }
     script.push('\n');
     if !install {
         print!("{script}");

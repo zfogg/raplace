@@ -1,4 +1,6 @@
-use anyhow::{Context, Result, bail};
+use crate::encoding::Encoding;
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use ignore::WalkBuilder;
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -26,6 +28,8 @@ project = "example"
 
 # [import]
 # certificate = "cert/public.pem"
+# payload = { path = "payload.bin", encoding = "binary" }
+# header = { base64 = "AP8=" }
 
 # [data]
 # options = "config/options.json"
@@ -82,6 +86,7 @@ fn merge(base: &mut toml::Table, overlay: toml::Table, root: bool) {
     use toml::Value::{Array, Table};
     for (key, value) in overlay {
         match (base.get_mut(&key), value) {
+            (Some(Table(old)), Table(new)) if root && key == "import" => old.extend(new),
             (Some(Table(old)), Table(new)) => merge(old, new, false),
             (Some(Array(old)), Array(new)) if root && key == "template" => old.extend(new),
             (_, value) => {
@@ -101,9 +106,90 @@ pub struct Config {
     #[serde(default)]
     value: Map<String, Value>,
     #[serde(default)]
-    import: BTreeMap<String, PathBuf>,
+    import: BTreeMap<String, Import>,
     #[serde(default)]
     data: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Import {
+    Text(PathBuf),
+    File(FileImport),
+    Inline(InlineImport),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileImport {
+    path: PathBuf,
+    #[serde(default)]
+    encoding: Encoding,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InlineImport {
+    base64: String,
+}
+
+pub struct Values {
+    text: Map<String, Value>,
+    binary: BTreeMap<String, Vec<u8>>,
+}
+
+impl Values {
+    pub fn digest(&self, encoding: Encoding) -> Result<String> {
+        let mut hash = blake3::Hasher::new();
+        hash.update(encoding.name().as_bytes());
+        hash.update(&serde_json::to_vec(&self.text)?);
+        for (key, bytes) in &self.binary {
+            hash.update(&(key.len() as u64).to_le_bytes());
+            hash.update(key.as_bytes());
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
+        Ok(hash.finalize().to_hex().to_string())
+    }
+
+    pub fn template_values(self, encoding: Encoding) -> Result<minijinja::Value> {
+        if encoding != Encoding::Binary {
+            ensure!(
+                self.binary.is_empty(),
+                "binary imports require --encoding=binary"
+            );
+            return Ok(minijinja::Value::from_serialize(self.text));
+        }
+
+        fn lift(text: &str) -> String {
+            Encoding::Binary
+                .source(text.as_bytes())
+                .unwrap()
+                .into_owned()
+        }
+
+        fn value(input: Value) -> minijinja::Value {
+            match input {
+                Value::String(text) => minijinja::Value::from(lift(&text)),
+                Value::Array(items) => items.into_iter().map(value).collect(),
+                Value::Object(map) => map
+                    .into_iter()
+                    .map(|(key, item)| (lift(&key), value(item)))
+                    .collect(),
+                scalar => minijinja::Value::from_serialize(scalar),
+            }
+        }
+
+        let text = self
+            .text
+            .into_iter()
+            .map(|(key, item)| (lift(&key), value(item)));
+        let binary = self.binary.into_iter().map(|(key, bytes)| {
+            let bytes = Encoding::Binary.source(&bytes).unwrap().into_owned();
+            (lift(&key), minijinja::Value::from(bytes))
+        });
+        Ok(text.chain(binary).collect())
+    }
 }
 
 #[derive(Deserialize)]
@@ -171,8 +257,9 @@ impl Config {
         Config::deserialize(toml::Value::Table(merged)).context("validating merged configuration")
     }
 
-    pub fn context(self, root: &Path, overlay: &[PathBuf]) -> Result<Value> {
+    pub fn context(self, root: &Path, overlay: &[PathBuf], home: Option<&Path>) -> Result<Values> {
         let mut values = self.value;
+        let mut binary = BTreeMap::new();
         for (key, path) in self.data {
             relative(&path)?;
             let path = root.join(path);
@@ -185,9 +272,43 @@ impl Config {
             };
             values.insert(key, value);
         }
-        for (key, path) in self.import {
-            relative(&path)?;
-            values.insert(key, Value::String(text(&root.join(path))?));
+        for (key, import) in self.import {
+            let (path, encoding) = match import {
+                Import::Text(path) => (path, Encoding::Utf8),
+                Import::File(FileImport { path, encoding }) => (path, encoding),
+                Import::Inline(InlineImport { base64 }) => {
+                    let mut base64 = base64.into_bytes();
+                    base64.retain(|byte| !byte.is_ascii_whitespace());
+                    let bytes = STANDARD
+                        .decode(base64)
+                        .map_err(|_| anyhow::anyhow!("invalid base64 for import {key}"))?;
+                    values.remove(&key);
+                    binary.insert(key, bytes);
+                    continue;
+                }
+            };
+            let path = if let Ok(tail) = path.strip_prefix("~") {
+                relative(tail)?;
+                home.context("cannot resolve the home directory")?
+                    .join(tail)
+            } else {
+                relative(&path)?;
+                root.join(path)
+            };
+            if encoding == Encoding::Utf8 {
+                values.insert(key, Value::String(text(&path)?));
+                continue;
+            }
+            let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            if encoding == Encoding::Binary {
+                values.remove(&key);
+                binary.insert(key, bytes);
+            } else {
+                let source = encoding
+                    .source(&bytes)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                values.insert(key, Value::String(source.into_owned()));
+            }
         }
         for layer in self.env.iter().chain(overlay) {
             let explicit = overlay.contains(layer);
@@ -203,10 +324,14 @@ impl Config {
                 // Dotenv parser errors can contain the input line, including credentials.
                 let (key, value) = pair
                     .map_err(|_| anyhow::anyhow!("invalid dotenv syntax in {}", path.display()))?;
+                binary.remove(&key);
                 values.insert(key, Value::String(value));
             }
         }
-        Ok(Value::Object(values))
+        Ok(Values {
+            text: values,
+            binary,
+        })
     }
 
     pub fn discover(
