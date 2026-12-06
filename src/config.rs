@@ -1,4 +1,7 @@
-use crate::encoding::Encoding;
+use crate::{
+    command::{self, Spec},
+    encoding::Encoding,
+};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ignore::WalkBuilder;
@@ -34,6 +37,9 @@ project = "example"
 
 # [data]
 # options = "config/options.json"
+
+# [command]
+# version = { run = ["git", "describe", "--tags", "--long", "--dirty", "--always"], trim = true }
 "#;
 
 pub fn create(
@@ -87,7 +93,11 @@ fn merge(base: &mut toml::Table, overlay: toml::Table, root: bool) {
     use toml::Value::{Array, Table};
     for (key, value) in overlay {
         match (base.get_mut(&key), value) {
-            (Some(Table(old)), Table(new)) if root && key == "import" => old.extend(new),
+            (Some(Table(old)), Table(new))
+                if root && matches!(key.as_str(), "import" | "command") =>
+            {
+                old.extend(new)
+            }
             (Some(Table(old)), Table(new)) => merge(old, new, false),
             (Some(Array(old)), Array(new)) if root && key == "template" => old.extend(new),
             (_, value) => {
@@ -110,6 +120,10 @@ pub struct Config {
     import: BTreeMap<String, Import>,
     #[serde(default)]
     data: BTreeMap<String, PathBuf>,
+    #[serde(default)]
+    command: BTreeMap<String, Spec>,
+    #[serde(skip)]
+    command_origins: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -377,18 +391,29 @@ impl Config {
 
     fn read(paths: &[PathBuf]) -> Result<Self> {
         let mut merged = toml::Table::new();
+        let mut command_origins = BTreeMap::new();
         for path in paths {
             let source = text(path)?;
             let table: toml::Table =
                 toml::from_str(&source).with_context(|| format!("parsing {}", path.display()))?;
-            Config::deserialize(toml::Value::Table(table.clone()))
+            let config = Config::deserialize(toml::Value::Table(table.clone()))
                 .with_context(|| format!("validating {}", path.display()))?;
+            command_origins.extend(config.command.into_keys().map(|name| (name, path.clone())));
             merge(&mut merged, table, true);
         }
-        Config::deserialize(toml::Value::Table(merged)).context("validating merged configuration")
+        let mut config = Config::deserialize(toml::Value::Table(merged))
+            .context("validating merged configuration")?;
+        config.command_origins = command_origins;
+        Ok(config)
     }
 
-    pub fn context(self, root: &Path, overlay: &[PathBuf], home: Option<&Path>) -> Result<Values> {
+    pub fn context(
+        self,
+        root: &Path,
+        overlay: &[PathBuf],
+        home: Option<&Path>,
+        cache: &Path,
+    ) -> Result<Values> {
         let mut values = self.value;
         let mut structured = BTreeMap::new();
         let mut binary = BTreeMap::new();
@@ -433,6 +458,11 @@ impl Config {
                     values.insert(key, Value::String(value));
                 }
             }
+        }
+        for (key, value) in command::resolve(self.command, &self.command_origins, root, cache)? {
+            structured.remove(&key);
+            binary.remove(&key);
+            values.insert(key, Value::String(value));
         }
         let mut has_config_value =
             !values.is_empty() || !structured.is_empty() || !binary.is_empty();

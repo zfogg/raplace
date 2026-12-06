@@ -59,7 +59,9 @@ Raplace uses [MiniJinja](https://github.com/mitsuhiko/minijinja), so the templat
 
 The imported PEM is one string. `certificate | tojson` adds the quotes and escapes its line breaks so the generated TypeScript contains a valid string literal. For C output, `tocstruct` generates [designated initializers](docs/guide.md#use-the-same-data-in-c).
 
-Commit `.env` for values everybody shares and ignore `.env.local` for your own overrides. Raplace reads inline values, structured data, and text imports first, then applies dotenv files in order. Add `--env path/to/file` for an extra override at the end. Those files can have quoted multiline strings, too.
+Commit `.env` for values everybody shares and ignore `.env.local` for your own overrides. Raplace loads the TOML value sources, then applies dotenv files in order. Add `--env path/to/file` for an extra override at the end. Those files can have quoted multiline strings, too.
+
+Use [`[command]`](docs/config-file-reference.md#command) when a value comes from a subprocess, like a version from `git describe`. Add `cache = true` and `watch` patterns to reuse its output until the watched inputs change.
 
 Sometimes the same string has to go into a Bash argument, a Vim command, or a C string. They all have their own ideas about backslashes. Give `escape` the replacements the destination expects. `unescape` reads the same map in reverse, with the longest match winning.
 

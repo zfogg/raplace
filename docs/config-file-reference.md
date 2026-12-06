@@ -1,6 +1,6 @@
 # Configuration file reference
 
-Raplace reads UTF-8 TOML. The five top-level settings are `env`, `template`, `value`, `data`, and `import`. Each is optional. Unknown top-level keys and unknown fields in template and import entries are errors. Names under `[value]`, `[data]`, and `[import]` become template variables.
+Raplace reads UTF-8 TOML. The six top-level settings are `env`, `template`, `value`, `data`, `import`, and `command`. Each is optional. Unknown top-level keys and unknown fields in template, import, and command entries are errors. Names under `[value]`, `[data]`, `[import]`, and `[command]` become template variables.
 
 ```toml
 # raplace.toml
@@ -224,10 +224,38 @@ Both forms use standard Base64 with padding where required. ASCII whitespace in 
 
 Import `encoding` applies to one value. CLI `--encoding=utf8|ascii|binary` applies to template sources and their output. The CLI defaults to UTF-8. ASCII mode validates both sides. A binary import in the final context requires `--encoding=binary` even if no template references it. Use direct substitution such as `{{ payload }}` to preserve the bytes. See the [binary example and GPG round trip](guide.md#when-the-file-is-bytes).
 
+## `[command]`
+
+A map from variable names to subprocess definitions. The child runs from the discovered project root and inherits Raplace's process environment. In `--no-project` mode it runs from the working directory or `--root`. Raplace uses UTF-8 stdout as the variable. A failed command stops the render and reports its exit status and stderr. Your loaded configs determine which commands run with your account's permissions.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `run` | Yes | A shell command string, or an array with an executable followed by its arguments. A string runs under `sh -c` on POSIX or `cmd.exe` on Windows. An array passes arguments directly. |
+| `trim` | No | `true` removes trailing CR and LF from stdout. Defaults to `false`. |
+| `cache` | No | `true` reuses stdout until the command definition or its watched inputs change. Defaults to `false`. |
+| `watch` | No | An ordered array of gitignore-style path patterns. Used when `cache = true`. Defaults to `[]`. |
+
+```toml
+[command]
+# Produces v1.2.3-4-gabcdef0 or v1.2.3-4-gabcdef0-dirty.
+version = { run = ["git", "describe", "--tags", "--long", "--dirty", "--always", "--match", "v[0-9]*"], trim = true }
+
+# Example for POSIX. From .raplace/command.toml, ../ moves to the project root.
+source_listing = { run = "ls -l lib", cache = true, watch = ["../lib/**/*.c", "!../lib/**/tmp.c"] }
+```
+
+### Watch patterns
+
+The base is the directory containing the TOML that defined the winning command. A leading `/` anchors at that directory. Use `../` at the beginning to watch another directory, and `/` as the separator on every platform. For example, in `raplace.toml`, `/dir/*.txt` checks files directly inside `dir/`, `**/*.txt` checks recursively, and `!tmp.json` excludes that basename anywhere below the config directory. Later matching patterns win. A directory rule can watch its descendant files. Raplace does not follow symlink directories during the walk and excludes its own archive, indexes, and lock file from the active cache directory.
+
+For each cached command, Raplace hashes the sorted list of matching paths and records each path's modification time, creation time when available, and size. A timestamp-only touch, addition, removal, or rename invalidates the result. `watch = []` reuses the successful result until the command definition changes or its cache is cleared. Process environment changes and contents changed without changing the tracked metadata do not invalidate the result. The cache is `commands.json` inside `--cache`; it contains the commands' stdout as text. Each build directory can use its own cache.
+
+For Git versions, running `git describe` on each render keeps tags, HEAD, and dirty status current across ordinary clones and linked worktrees. A cache watching only `src/` or `lib/` would miss changes to Git metadata and tracked files elsewhere. For a command that reads a CMake configuration, watch the relevant `CMakeCache.txt` or generated input. Use `../build*/**/CMakeCache.txt` from `.raplace/` if your build directories follow that naming convention. Prefer an exact build path when the command only reads one build. Raplace responds to file metadata changes rather than to CMake configure events.
+
 ## Merge and override rules
 
-1. **TOML file merge.** Later scalars and arrays replace earlier ones. Tables merge recursively. `[[template]]` mappings append. A later definition of a named `[import]` replaces that whole import entry. Each file is validated independently before merging.
-2. **Template values.** From lowest to highest precedence, values come from `[value]`, `[data]`, `[import]`, the files in `env`, then CLI `--env` files. At this stage a name replaces the whole variable, including a nested object or binary value.
+1. **TOML file merge.** Later scalars and arrays replace earlier ones. Tables merge recursively. `[[template]]` mappings append. A later definition of a named import or command replaces that whole entry. Each file is validated independently before merging.
+2. **Template values.** From lowest to highest precedence, values come from `[value]`, `[data]`, `[import]`, `[command]`, the files in `env`, then CLI `--env` files. At this stage a name replaces the whole variable, including a nested object or binary value.
 
 ```toml
 # .raplace/config.toml

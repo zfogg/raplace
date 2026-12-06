@@ -177,7 +177,7 @@ pub fn run(cli: &Cli) -> Result<()> {
     let cache = Cache::open(&directory, &root, &output)?;
     let (context, index) = rayon::join(
         || {
-            let context = config.context(&root, &cli.env, home.as_deref())?;
+            let context = config.context(&root, &cli.env, home.as_deref(), &directory)?;
             ensure!(
                 !cli.no_project || context.has_config_value(),
                 "--no-project needs at least one template variable from user or system configuration"
