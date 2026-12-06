@@ -91,7 +91,7 @@ Run `raplace hook --install` to refresh generated files on commit, checkout, mer
 
 ## The tarball is because of Windows
 
-Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run puts an index and an uncompressed tarball under `build/raplace/`. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Rendering runs in parallel across the available CPUs. Set `--jobs` if you want to give the rest of your build some room.
+Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run puts an index and an uncompressed tarball under `build/raplace/`. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Raplace uses every available logical CPU by default. Set `RAPLACE_TEMPLATING_CORES` to a positive worker count if you want to give the rest of your build some room. `--jobs` overrides it for a single invocation.
 
 Raplace keeps the archive reads in disk order, then sorts the render queue with the same function it uses for config fragments. Templates use repository-relative paths with `/` separators as their hash input. The queue order is repeatable across machines. Workers finish whenever they’re done.
 
@@ -102,3 +102,5 @@ In one Windows run with 1,600 little templates, the debug binary took 1.96 secon
 ## Tests
 
 `cargo test --locked` covers rendering, Git hooks, and incremental CMake/Ninja builds. The escaping tests exercise real Bash, Zsh, Fish, Vim, Neovim, and GNU `getopt_long`. On Linux, set `RAPLACE_REQUIRE_TOOLS=1` to require the external tools. Point `RAPLACE_LIBFLAGS_SOURCE` at a recursive checkout of libflags to run the ascii-chat argument cases against the real parser.
+
+Run the opt-in rendering benchmark with `cargo test --release --locked --test stress -- --ignored --nocapture`. It reports median CLI render times with one worker and with all available logical CPUs, then runs a larger workload with one fewer worker. It requires at least two logical CPUs. To watch system-wide usage per logical CPU on Windows, run `typeperf '\Processor Information(*)\% Processor Time' -si 1` in a second terminal and look at the samples between `Stress start` and `Stress end`.
