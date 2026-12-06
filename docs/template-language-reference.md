@@ -33,6 +33,7 @@ Raplace uses standard Jinja delimiters, preserves a trailing newline, and leaves
 3. **`value | tocstruct`** produces C initializers. A map becomes designated members, a list becomes a positional initializer, and an empty map or list becomes `{0}`. Strings become C string literals with quotes, newlines, NULs, and non-ASCII bytes escaped. Booleans and `none` become C integer constants, with `none` rendered as `0`. Members must be ASCII C identifiers and cannot be C keywords. Non-finite floating-point values and integers outside the signed and unsigned 64-bit ranges are errors.
    - **`buffers={"member": N}`** declares the byte capacity of selected top-level character-array members. Raplace checks the UTF-8 or binary byte length plus one for the terminating NUL. It rejects a declared size that is too small, an embedded NUL in a C string, and a declaration for an absent member.
    - **`nonstring=["member"]`** marks a member in `buffers` as an intentional byte array. Raplace checks the byte length without reserving a terminator and emits explicit C character elements. Exact fits are allowed. These initializers work with plain `char[N]` and need no compiler attribute or pragma.
+   - **`guard_nonstring=true`** emits a wrapper initializer for every member listed in `nonstring`. Declare each such member as `struct { unsigned char bytes[N]; }` so passing the member itself to a string function fails at compile time. Use `.bytes` with an explicit length for byte operations.
 
 ```jinja
 {% set rules = {"\\": "\\\\", "\n": "\\n", '"': '\\"'} %}
@@ -40,15 +41,35 @@ Raplace uses standard Jinja delimiters, preserves a trailing newline, and leaves
 {{ unescape("first\\nsecond", rules) }}
 ```
 
+### Fixed-size `char[N]` fields
+
+This template stores `label` as `{'h', 'i', '\0'}` and `tag` as `{'r', 'a', 'w'}`. The same capacity that fits a three-byte tag would be too small for a three-byte C string. Raplace reports the field name and the required and available sizes in that case.
+
 ```jinja
 {% set value = {"label": "hi", "tag": "raw"} %}
-struct settings { char label[3]; char tag[3]; };
+struct settings {
+    char label[3]; /* Two text bytes plus a terminating NUL. */
+    char tag[3];   /* Three bytes, no terminating NUL. */
+};
 static struct settings option = {{ value | tocstruct(buffers={"label": 3, "tag": 3}, nonstring=["tag"]) }};
+```
+
+### Catching accidental use as a string
+
+Use a wrapper where a raw byte field should fail loudly if handed to a string function. `strlen(option.tag)` is a type error because `option.tag` is a struct. Compare or copy `option.tag.bytes` with `memcmp` or `memcpy` and an explicit length. Passing `.bytes` directly to `strlen` triggers a pointer-signedness diagnostic, and `printf("%s", option.tag)` triggers a format diagnostic. Use `-Wall -Wextra -Werror` on Clang and GCC or `/W4 /WX` on MSVC to make those warnings fail the build. An explicit cast can bypass these diagnostics.
+
+```jinja
+{% set value = {"label": "hi", "tag": "raw"} %}
+struct settings {
+    char label[3];
+    struct { unsigned char bytes[3]; } tag;
+};
+static struct settings option = {{ value | tocstruct(buffers={"label": 3, "tag": 3}, nonstring=["tag"], guard_nonstring=true) }};
 ```
 
 The filter emits an initializer, so the C declaration still determines types and storage. `const char *` may point at a literal. `char[N]` stores its own bytes. A writable pointer that owns a copy needs runtime allocation and cleanup. Make the capacity passed to `buffers` agree with the actual C declaration. For an independent compiler check, use `sizeof` and a static assertion. [C examples and storage rules](guide.md#use-the-same-data-in-c)
 
-Recent Clang and GCC support `[[gnu::nonstring]]` on character arrays and pointers in C23 mode. It is a compiler-specific declaration attribute, so use `__has_attribute(nonstring)` if you choose to put it in a portable header. Raplace's `nonstring` option emits octal character constants and works without the attribute on Clang, GCC, and MSVC. [Clang attribute reference](https://clang.llvm.org/docs/AttributeReference.html#nonstring)
+Recent Clang and GCC support `[[gnu::nonstring]]` on character arrays and pointers in C23 mode. Use `__has_attribute(nonstring)` before using it in a portable header. GCC can diagnose string calls on annotated buffers. Clang documents the attribute as suppressing the initializer warning, so use the wrapper when a string call must fail on Clang, GCC, and MSVC. [Clang attribute reference](https://clang.llvm.org/docs/AttributeReference.html#nonstring) · [GCC warning options](https://gcc.gnu.org/onlinedocs/gcc/Warning-Options.html#index-Wstringop-overread)
 
 ## Render encoding
 

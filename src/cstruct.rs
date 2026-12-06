@@ -13,15 +13,23 @@ use std::{
 struct Buffers {
     capacities: BTreeMap<String, usize>,
     nonstrings: BTreeSet<String>,
+    guard_nonstring: bool,
 }
 
 impl Buffers {
     fn parse(value: &Value, args: Kwargs) -> Result<Self, Error> {
         let capacities: Option<ViaDeserialize<BTreeMap<String, usize>>> = args.get("buffers")?;
         let nonstrings: Option<ViaDeserialize<BTreeSet<String>>> = args.get("nonstring")?;
+        let guard_nonstring: Option<bool> = args.get("guard_nonstring")?;
         args.assert_all_used()?;
         let capacities = capacities.map_or_else(BTreeMap::new, |value| value.0);
         let nonstrings = nonstrings.map_or_else(BTreeSet::new, |value| value.0);
+        let guard_nonstring = guard_nonstring.unwrap_or(false);
+        if guard_nonstring && nonstrings.is_empty() {
+            return Err(invalid(
+                "guard_nonstring requires at least one nonstring member",
+            ));
+        }
         for key in &nonstrings {
             if !capacities.contains_key(key) {
                 return Err(invalid(format!(
@@ -44,6 +52,7 @@ impl Buffers {
         Ok(Self {
             capacities,
             nonstrings,
+            guard_nonstring,
         })
     }
 
@@ -57,8 +66,18 @@ impl Buffers {
         let Some(&capacity) = self.capacities.get(key) else {
             return Ok(false);
         };
-        let bytes = string_bytes(value, encoding)?;
         let nonstring = self.nonstrings.contains(key);
+        let kind = if nonstring {
+            "nonstring buffer"
+        } else {
+            "C string buffer"
+        };
+        let bytes = string_bytes(value, encoding).map_err(|error| {
+            invalid(format!(
+                "{kind} {key:?}: {}",
+                error.detail().unwrap_or("expected a string or bytes")
+            ))
+        })?;
         let required = bytes.len() + usize::from(!nonstring);
         if required > capacity {
             let nul = if nonstring {
@@ -67,7 +86,7 @@ impl Buffers {
                 " including the terminating NUL"
             };
             return Err(invalid(format!(
-                "C buffer {key:?} needs {required} bytes{nul}, capacity is {capacity}"
+                "{kind} {key:?} needs {required} bytes{nul}, capacity is {capacity}"
             )));
         }
         if !nonstring {
@@ -77,6 +96,18 @@ impl Buffers {
                 )));
             }
             quoted(output, &bytes);
+        } else if self.guard_nonstring {
+            output.push_str("{ .bytes = { ");
+            if bytes.is_empty() {
+                output.push('0');
+            }
+            for (index, byte) in bytes.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                write!(output, "0x{byte:02X}").unwrap();
+            }
+            output.push_str(" } }");
         } else if bytes.is_empty() {
             output.push_str("{0}");
         } else {

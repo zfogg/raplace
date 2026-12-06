@@ -302,3 +302,69 @@ int main(void) {{
             .success()
     );
 }
+
+#[test]
+fn guarded_nonstring_rejects_string_calls_and_compiles_byte_operations() {
+    let template =
+        "{{ data | tocstruct(buffers={'tag': 3}, nonstring=['tag'], guard_nonstring=true) }}";
+    let initializer = render(template, Value::from_serialize(json!({"tag": "rå"}))).unwrap();
+    assert_eq!(initializer, "{ .tag = { .bytes = { 0x72, 0xC3, 0xA5 } } }");
+    let overflow = render(template, Value::from_serialize(json!({"tag": "long"}))).unwrap_err();
+    assert!(
+        overflow
+            .to_string()
+            .contains("nonstring buffer \"tag\" needs 4 bytes, capacity is 3")
+    );
+    let unmarked = render(
+        "{{ data | tocstruct(guard_nonstring=true) }}",
+        Value::from_serialize(json!({"tag": "raw"})),
+    )
+    .unwrap_err();
+    assert!(
+        unmarked
+            .to_string()
+            .contains("guard_nonstring requires at least one nonstring member")
+    );
+
+    let Some(compiler) = compiler() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let declarations = format!(
+        r#"
+#include <stdio.h>
+#include <string.h>
+struct settings {{ struct {{ unsigned char bytes[3]; }} tag; }};
+static const struct settings option = {initializer};
+"#
+    );
+    let valid = format!(
+        r#"{declarations}
+int main(void) {{
+    const unsigned char expected[] = {{0x72, 0xC3, 0xA5}};
+    return memcmp(option.tag.bytes, expected, sizeof expected) != 0;
+}}"#
+    );
+    let compiled = compile(compiler, dir.path(), &valid, true);
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    assert!(
+        Command::new(dir.path().join("test.exe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    for (call, function) in [
+        ("(int)strlen(option.tag)", "strlen"),
+        ("printf(\"%s\", option.tag)", "printf"),
+        ("(int)strlen(option.tag.bytes)", "strlen"),
+    ] {
+        let invalid = format!("{declarations}\nint main(void) {{ return {call}; }}\n");
+        let compiled = compile(compiler, dir.path(), &invalid, true);
+        let diagnostic = String::from_utf8_lossy(&compiled.stderr);
+        assert!(!compiled.status.success(), "{call} unexpectedly compiled");
+        assert!(diagnostic.contains(function), "{diagnostic}");
+    }
+}
