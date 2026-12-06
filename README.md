@@ -1,18 +1,18 @@
 # Raplace
 
-Raplace generates source, configuration, and documentation from shared values.
-It uses Rust and [MiniJinja](https://github.com/mitsuhiko/minijinja) to render
-templates in parallel.
+I wanted to add a palette to ascii-chat and write down what it does once. The CLI needed to know what values the flag accepted. The browser needed the same list, and it needed the help text for its tooltips. CMake was already filling in values in C headers, which worked fine until I wanted those values in TypeScript too. Then there were config files, docs, and the occasional public key or certificate I wanted to pull in whole, line breaks and all.
 
-## Install
+At first I figured I'd template CMake too. Then I thought, why make the build system wait for somebody to generate the build system? CMake can open a fresh clone, configure the project, and run the same generator I use from my terminal. The option data can live in one place, and the CLI, WASM, and browser can each get it in a form they can actually use.
+
+That's Raplace. The name is basically “replace,” which is what I wanted to do before I started asking for loops, conditionals, and an on-disk tarball.
+
+## Try it with two palettes
 
 ```sh
 cargo install --git https://github.com/zfogg/raplace --locked
 ```
 
-## Set up a project
-
-Create `raplace.toml` in your project root.
+Put this in `raplace.toml` and drop a public certificate at `cert/public.pem`. The help strings here are the kind of thing I'd want to share between a flag and a tooltip.
 
 ```toml
 env = [".env", ".env.local"]
@@ -22,78 +22,49 @@ root = "template"
 output = "."
 
 [value]
-project = "Example"
-enabled = true
+project = "ascii-chat"
+palettes = [
+  { name = "standard", help = "Standard ASCII palette" },
+  { name = "braille", help = "Braille dots (UTF-8)" },
+]
 
 [import]
 certificate = "cert/public.pem"
 
-[data]
-option = "config/option.json"
 ```
 
-A file such as `template/config.ts.j2` generates `config.ts`. Add more
-`[[template]]` entries to assemble templates from across a repository. Raplace
-honors Git ignore rules when discovering templates. Keep the template source
-and generated output as separate paths, and put ignored generated files outside
-version control when they depend on local values.
-
-Raplace loads `[value]`, then structured JSON or TOML under `[data]`, then
-UTF-8 text under `[import]`. Text imports retain newlines and can contain large
-PEM files. Dotenv files override these values in list order, followed by
-additional files supplied with `--env`. Configured dotenv files are optional;
-explicit `--env` paths are required. Dotenv supports quoted multiline strings
-and supplies string values. Commit shared values and ignore local overrides.
+`template/options.ts.j2` becomes `options.ts` when you run `raplace render`.
 
 ```jinja
-{% set title = project ~ " configuration" %}
+{% set title = project ~ " palettes" %}
 export const title = {{ title | tojson }};
-{% if enabled %}
+export const palettes = {
+{% for palette in palettes %}
+  {{ palette.name | tojson }}: {{ palette.help | tojson }},
+{% endfor %}
+};
+{% if certificate %}
 export const certificate = {{ certificate | tojson }};
 {% endif %}
-{% for item in option.items %}
-export const {{ item.name }} = {{ item.value | tojson }};
-{% endfor %}
+
 ```
 
-```sh
-raplace render
-raplace render --output build/generated --cache build/raplace/development --env .env.development
-```
+Raplace uses [MiniJinja](https://github.com/mitsuhiko/minijinja), so the template can do a little work on its way to becoming a file. Point more `[[template]]` entries at other directories to generate headers, styles, docs, or whatever else needs those values. You can load a JSON or TOML file as structured data under `[data]`, and `[import]` reads a text file whole.
 
-## Escape and unescape
+Commit `.env` for values everybody shares and ignore `.env.local` for your own overrides. Raplace reads inline values, structured data, and text imports first, then applies dotenv files in order. Add `--env path/to/file` for an extra override at the end. Those files can have quoted multiline strings, too.
 
-Use `escape(text, replacements)` and `unescape(text, replacements)`, or pipe
-values into the same functions as filters. Supply the original sequence as a
-map key and its escaped representation as the value.
+Sometimes the same string has to go into a Bash argument, a Vim command, or a C string. They all have their own ideas about backslashes. Give `escape` the replacements the destination expects. `unescape` reads the same map in reverse, with the longest match winning.
 
 ```jinja
 {% set rules = {"\\": "\\\\", "\n": "\\n", '"': '\\"'} %}
 "{{ certificate | escape(rules) }}"
 {{ unescape("first\\nsecond", rules) }}
+
 ```
 
-The longest matching input wins, replacement output is emitted once, and
-unmatched text is preserved. Unescape reverses the map and rejects empty or
-duplicate encoded sequences. To round-trip literal escape markers, include
-the marker itself in the map. When generating a shell argument or editor
-expression, supply any surrounding quotes required by that language.
+## Let the build and Git run it
 
-## Git hooks
-
-```sh
-raplace hook --install
-```
-
-This installs pre-commit, post-checkout, post-merge and post-rewrite hooks in
-Git's effective hooks directory. Hooks update working files and leave the Git
-index alone. For an existing hook, run `raplace hook` and add its render
-command to the existing script.
-
-## CMake
-
-Export the embedded module with `raplace cmake --file cmake/Raplace.cmake`,
-or print it with `raplace cmake`. CMake 3.20 or later is required.
+If you have `template/config.h.j2`, export the embedded CMake module with `raplace cmake --file cmake/Raplace.cmake` and wire it up like this in CMake 3.20 or later.
 
 ```cmake
 include(cmake/Raplace.cmake)
@@ -103,38 +74,21 @@ raplace_add_target(templates
 add_executable(app main.c)
 add_dependencies(app templates)
 target_include_directories(app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
 ```
 
-CMake renders once at configure time and refreshes before dependent targets
-build. Declare generated files that CMake consumes in `OUTPUTS`. New template
-files are discovered on the next build. If a new generated source needs a new
-entry in the CMake target, declare that source in CMake as well.
+CMake renders it at configure time and refreshes it before the targets that need it build. List the generated files those targets depend on in `OUTPUTS`. When the bytes come out the same, Raplace leaves the file alone, so Ninja has no reason to rebuild everything that includes it.
 
-When Git hooks and CMake generate the same files, install the hook with the
-same output and cache paths. For the CMake example above, run
-`raplace hook --install --output build/generated --cache build/raplace/cmake`
-from the project root.
+Run `raplace hook --install` to refresh generated files on commit, checkout, merge, and rewrite. The hooks leave staging up to you. If you already have hooks, `raplace hook` prints the script so you can borrow the render command. To have Git and CMake update the same files, point them at the same output and cache directories. For the CMake example above with a build directory named `build`, use `raplace hook --install --output build/generated --cache build/raplace/cmake`.
 
-## Incremental cache
+## The tarball is because of Windows
 
-The default cache lives in `build/raplace/`. CMake uses `${CMAKE_BINARY_DIR}/raplace`.
-An index tracks source timestamps, output timestamps, and byte offsets in an
-uncompressed tar. Warm runs discover paths and check metadata. They open only
-new or modified template files, append changed contents, and retrieve the
-required archived payloads. Removal or accumulated obsolete entries triggers a
-compaction using cached contents. During compaction, the next tar is published
-through an atomic index replacement. Raplace serializes access per cache and
-retains timestamps for byte-identical output. Use one cache per source/output
-pair and `--jobs` to set a CPU budget.
+Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run puts an index and an uncompressed tarball under `build/raplace/`. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Rendering runs in parallel across the available CPUs. Set `--jobs` if you want to give the rest of your build some room.
 
-Normal source edits must update file timestamps. Remove the cache directory
-when restoring file contents and preserving original timestamps on Windows.
+If you restore template contents while preserving their old timestamps on Windows, clear the cache before rendering again.
+
+In one Windows run with 1,600 little templates, the debug binary took 1.96 seconds on the first run, 0.14 seconds on a warm run, and 0.17 seconds after editing one template. That edit added 1 KiB to the tarball. That's the workflow I wanted. Change a line, hit build, get back to what I was doing.
 
 ## Tests
 
-Run `cargo test --locked` for the renderer, Git hooks and CMake/Ninja fixture.
-Escape tests use available shells and editors. On Linux, set
-`RAPLACE_REQUIRE_TOOLS=1` to require Bash, Zsh, Fish, Vim, Neovim and a C
-compiler. With a recursive checkout of libflags, set
-`RAPLACE_LIBFLAGS_SOURCE=/path/to/libflags` to compile the actual libflags
-parser fixture and exercise the ascii-chat argument forms.
+`cargo test --locked` covers rendering, Git hooks, and incremental CMake/Ninja builds. The escaping tests exercise real Bash, Zsh, Fish, Vim, Neovim, and GNU `getopt_long`. On Linux, set `RAPLACE_REQUIRE_TOOLS=1` to require the external tools. Point `RAPLACE_LIBFLAGS_SOURCE` at a recursive checkout of libflags to run the ascii-chat argument cases against the real parser.
