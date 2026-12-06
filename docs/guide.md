@@ -238,6 +238,30 @@ raplace hook --install --config-dir .raplace --encoding=utf8 \
 
 Here `my_consumer` is the target in your project that reads the generated file. CMake's `OUTPUTS` are relative to `OUTPUT_DIR`, which defaults to the current binary directory's `generated/`. Point your hook at the same output and cache directories if you want both to refresh the same files. Hooks run on commit, checkout, merge, and rewrite. They leave staging up to you.
 
+### Build or select the host tool
+
+If Raplace is already on your build host's PATH, the module finds it there. Set
+`RAPLACE_EXECUTABLE` to select a particular host binary, or pass `EXECUTABLE`
+when calling a function. To build a checked-out copy of Raplace with Cargo,
+pass its source directory to `raplace_prepare_host`. It builds with the lockfile
+and returns the executable path. `TARGET_DIR` defaults to `raplace/cargo`
+under the top-level CMake binary directory.
+
+```cmake
+include(deps/raplace/cmake/Raplace.cmake)
+raplace_prepare_host(raplace_host PACKAGE_DIR "${CMAKE_SOURCE_DIR}/deps/raplace")
+raplace_add_target(templates EXECUTABLE "${raplace_host}" OUTPUTS options.ts)
+```
+
+Use `raplace_render` for a one-shot render, including from a script run with
+`cmake -P`. It takes the same rendering options as `raplace_add_target`. The
+target name, `ALL`, and `OUTPUTS` belong to the build-target form.
+
+When some rendered files are checked in, call `raplace_publish_snapshots`
+with `GENERATED_DIR`, `DESTINATION_DIR`, and the relative paths in `FILES`.
+It copies files only when the contents differ. Add `CHECK` in CI to check
+for stale snapshots. Snapshot publishing requires CMake 3.21 or later.
+
 ## See where the time goes
 
 On Windows I wanted to stop opening every template just to feed it back into a renderer. Raplace keeps a tarball and index in `build/raplace/` by default. It opens changed template sources, appends their contents to the archive, and reads the archive through a buffer. The render queue uses the same file ordering as config fragments. Outputs are replaced atomically, and a file whose bytes would stay the same keeps its timestamp, so Ninja can leave its consumers alone.

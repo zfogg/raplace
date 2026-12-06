@@ -108,6 +108,61 @@ fn archive_layers_edits_additions_removals_and_recovery() {
 }
 
 #[test]
+fn exported_cmake_module_renders_in_script_mode() {
+    if Command::new("cmake").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    write(dir, "base.toml", "[value]\ntext='one'\n");
+    write(dir, "template/input.txt.j2", "{{ text }}");
+    write(dir, "preview.env", "text=two\n");
+    success(run(dir, BIN, &["cmake", "--file", "Raplace.cmake"]));
+    write(
+        dir,
+        "render.cmake",
+        r#"
+cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/Raplace.cmake")
+set(RAPLACE_EXECUTABLE "$ENV{CHECK_RAPLACE}")
+raplace_prepare_host(tool)
+if(NOT tool STREQUAL RAPLACE_EXECUTABLE)
+  message(FATAL_ERROR "Did not select the prebuilt host executable")
+endif()
+raplace_render(SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}" CONFIG_FILE base.toml
+  ENCODING ascii ENV preview.env OUTPUT_DIR "rendered files" CACHE_DIR archive)
+set(mode)
+if(CHECK)
+  set(mode CHECK)
+endif()
+raplace_publish_snapshots(${mode} GENERATED_DIR "${CMAKE_CURRENT_LIST_DIR}/rendered files"
+  DESTINATION_DIR "${CMAKE_CURRENT_LIST_DIR}/snapshots" FILES input.txt)
+"#,
+    );
+    let render = |check| {
+        Command::new("cmake")
+            .current_dir(dir)
+            .args([if check { "-DCHECK=ON" } else { "-DCHECK=OFF" }])
+            .args(["-P", "render.cmake"])
+            .env("CHECK_RAPLACE", BIN)
+            .output()
+            .unwrap()
+    };
+    success(render(false));
+    assert_eq!(text(dir, "rendered files/input.txt"), "two");
+    assert_eq!(text(dir, "snapshots/input.txt"), "two");
+    success(render(true));
+    write(dir, "preview.env", "text=three\n");
+    let stale = render(true);
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("Stale generated file"));
+    assert_eq!(text(dir, "snapshots/input.txt"), "two");
+    success(render(false));
+    assert_eq!(text(dir, "snapshots/input.txt"), "three");
+    assert!(dir.join("archive").is_dir());
+}
+
+#[test]
 fn cmake_ninja_rebuilds_only_on_output_change() {
     if Command::new("cmake").arg("--version").output().is_err()
         || Command::new("ninja").arg("--version").output().is_err()
