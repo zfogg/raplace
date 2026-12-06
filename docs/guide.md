@@ -262,6 +262,38 @@ with `GENERATED_DIR`, `DESTINATION_DIR`, and the relative paths in `FILES`.
 It copies files only when the contents differ. Add `CHECK` in CI to check
 for stale snapshots. Snapshot publishing requires CMake 3.21 or later.
 
+### Declare build outputs and snapshots
+
+A project can list its generated files in `.raplace/cmake.json`. `outputs`
+lists the build target's byproducts. `configureDepends` lists project files
+that should also trigger a fresh CMake configure. `snapshots` groups generated
+files that should be copied into the checkout.
+
+```json
+{
+  "outputs": ["options.ts"],
+  "configureDepends": [".raplace/config.toml"],
+  "snapshots": { "web": ["options.ts"] }
+}
+```
+
+```cmake
+include(deps/raplace/cmake/Raplace.cmake)
+raplace_configure_templates(templates SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
+  PACKAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/raplace"
+  OUTPUT_VARIABLE rendered_directory)
+```
+
+Call the same module as a script to refresh or check the snapshots. It needs
+CMake 3.24, and relative `PACKAGE_DIR` paths start at `SOURCE_DIR`, which
+defaults to your current directory. Leave out `SCOPE` to refresh every group.
+`SCOPE=native` renders into the build directory without publishing snapshots.
+
+```sh
+cmake -DPACKAGE_DIR=deps/raplace -DSCOPE=web -P deps/raplace/cmake/Raplace.cmake
+cmake -DPACKAGE_DIR=deps/raplace -DCHECK=ON -P deps/raplace/cmake/Raplace.cmake
+```
+
 ## See where the time goes
 
 On Windows I wanted to stop opening every template just to feed it back into a renderer. Raplace keeps a tarball and index in `build/raplace/` by default. It opens changed template sources, appends their contents to the archive, and reads the archive through a buffer. The render queue uses the same file ordering as config fragments. Outputs are replaced atomically, and a file whose bytes would stay the same keeps its timestamp, so Ninja can leave its consumers alone.

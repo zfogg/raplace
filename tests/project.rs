@@ -160,6 +160,55 @@ raplace_publish_snapshots(${mode} GENERATED_DIR "${CMAKE_CURRENT_LIST_DIR}/rende
     success(render(false));
     assert_eq!(text(dir, "snapshots/input.txt"), "three");
     assert!(dir.join("archive").is_dir());
+
+    write(dir, ".raplace/config.toml", "[value]\ntext='project'\n");
+    write(
+        dir,
+        ".raplace/cmake.json",
+        r#"{"outputs":["input.txt"],"configureDepends":[".raplace/config.toml"],"snapshots":{"web":["input.txt"]}}"#,
+    );
+    success(
+        Command::new("cmake")
+            .current_dir(dir)
+            .arg(format!("-DRAPLACE_EXECUTABLE={BIN}"))
+            .args(["-DSCOPE=web", "-P", "Raplace.cmake"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(text(dir, "input.txt"), "project");
+
+    write(
+        dir,
+        "CMakeLists.txt",
+        r#"
+cmake_minimum_required(VERSION 3.20)
+project(check NONE)
+include(Raplace.cmake)
+raplace_configure_templates(templates SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
+  OUTPUT_VARIABLE output EXECUTABLE_VARIABLE executable INCLUDE_OUTPUT_DIR)
+raplace_configure_templates(templates SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
+  OUTPUT_VARIABLE again)
+get_directory_property(includes INCLUDE_DIRECTORIES)
+get_directory_property(dependencies CMAKE_CONFIGURE_DEPENDS)
+if(NOT output STREQUAL again OR NOT executable STREQUAL RAPLACE_EXECUTABLE
+    OR NOT output IN_LIST includes
+    OR NOT "${CMAKE_CURRENT_SOURCE_DIR}/.raplace/config.toml" IN_LIST dependencies)
+  message(FATAL_ERROR "Did not configure the template target as requested")
+endif()
+"#,
+    );
+    success(
+        Command::new("cmake")
+            .current_dir(dir)
+            .args(["-S", ".", "-B", "configured"])
+            .arg(format!("-DRAPLACE_EXECUTABLE={BIN}"))
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        text(dir, "configured/raplace/generated/input.txt"),
+        "project"
+    );
 }
 
 #[test]
