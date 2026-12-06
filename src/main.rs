@@ -4,18 +4,25 @@ mod escape;
 mod hook;
 mod render;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version, about, arg_required_else_help = true)]
 struct Cli {
     /// Project directory containing the default config and value files
     #[arg(long, global = true, default_value = ".")]
     root: PathBuf,
-    #[arg(long, global = true, default_value = "raplace.toml")]
-    config: PathBuf,
+    /// Read a TOML configuration file (relative to the project root unless absolute)
+    #[arg(long, visible_alias = "config", global = true)]
+    config_file: Option<PathBuf>,
+    /// Read TOML configuration fragments in filename order
+    #[arg(long, global = true)]
+    config_dir: Option<PathBuf>,
+    /// Print a starter config or write it to FILE
+    #[arg(long, value_name = "FILE", num_args = 0..=1)]
+    create_config: Option<Option<PathBuf>>,
     /// Archive and index directory (relative to root unless absolute)
     #[arg(long, global = true, default_value = "build/raplace")]
     cache: PathBuf,
@@ -29,7 +36,7 @@ struct Cli {
     #[arg(long, global = true)]
     jobs: Option<std::num::NonZeroUsize>,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -49,14 +56,26 @@ enum Command {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if let Some(path) = &cli.create_config {
+        if cli.command.is_some() {
+            bail!("--create-config must be used without a subcommand");
+        }
+        let path = path.as_ref().map(|path| cli.root.join(path));
+        return config::create(
+            path.as_deref(),
+            &mut std::io::stdin().lock(),
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+        );
+    }
     if let Some(jobs) = cli.jobs {
         rayon::ThreadPoolBuilder::new()
             .num_threads(jobs.get())
             .build_global()?;
     }
     match cli.command {
-        Command::Render => render::run(&cli),
-        Command::Cmake { file } => {
+        Some(Command::Render) => render::run(&cli),
+        Some(Command::Cmake { file }) => {
             let module = include_str!("../cmake/Raplace.cmake");
             if let Some(file) = file {
                 render::publish(&file, module.as_bytes())?;
@@ -65,7 +84,8 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Hook { install } => hook::run(&cli, install),
+        Some(Command::Hook { install }) => hook::run(&cli, install),
+        None => bail!("specify a subcommand or --create-config"),
     }
 }
 

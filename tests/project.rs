@@ -116,7 +116,8 @@ fn cmake_ninja_rebuilds_only_on_output_change() {
     }
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    write(dir, "raplace.toml", "[value]\ntext='one'\n");
+    write(dir, "base.toml", "[value]\ntext='base'\n");
+    write(dir, "config dir/value.toml", "[value]\ntext='one'\n");
     write(dir, "template/input.txt.j2", "{{ text }}");
     let module = success(run(dir, BIN, &["cmake"]));
     success(run(dir, BIN, &["cmake", "--file", "Raplace.cmake"]));
@@ -128,7 +129,8 @@ fn cmake_ninja_rebuilds_only_on_output_change() {
 cmake_minimum_required(VERSION 3.20)
 project(check NONE)
 include(Raplace.cmake)
-raplace_add_target(templates EXECUTABLE "$ENV{CHECK_RAPLACE}" OUTPUTS input.txt)
+raplace_add_target(templates EXECUTABLE "$ENV{CHECK_RAPLACE}"
+  CONFIG_FILE base.toml CONFIG_DIR "config dir" OUTPUTS input.txt)
 add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/consumer.txt"
   COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_BINARY_DIR}/generated/input.txt" "${CMAKE_BINARY_DIR}/consumer.txt"
   DEPENDS "${CMAKE_BINARY_DIR}/generated/input.txt")
@@ -165,6 +167,13 @@ add_dependencies(consumer templates)
     fs::remove_file(dir.join(".env.local")).unwrap();
     build();
     assert_eq!(text(dir, "build/consumer.txt"), "one");
+    write(
+        dir,
+        "config dir/value.toml",
+        "[value]\ntext='fragment changed'\n",
+    );
+    build();
+    assert_eq!(text(dir, "build/consumer.txt"), "fragment changed");
 }
 
 #[test]
@@ -174,7 +183,12 @@ fn git_hook_renders_without_staging() {
     }
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    write(dir, "raplace.toml", "[value]\nname='base'\n");
+    write(dir, "hook base.toml", "[value]\nname='base'\n");
+    write(
+        dir,
+        "hook config/values.toml",
+        "[value]\nname='directory'\n",
+    );
     write(dir, "template/file.j2", "{{ name }}");
     write(dir, ".env", "name=repository");
     write(dir, ".env.local", "name=local");
@@ -185,14 +199,28 @@ fn git_hook_renders_without_staging() {
     git(&["config", "commit.gpgsign", "false"]);
     git(&["config", "user.email", "test@example.com"]);
     git(&["config", "core.hooksPath", ".hooks"]);
-    let install = || success(run(dir, BIN, &["hook", "--install"]));
+    let install = || {
+        success(run(
+            dir,
+            BIN,
+            &[
+                "--config-file",
+                "hook base.toml",
+                "--config-dir",
+                "hook config",
+                "hook",
+                "--install",
+            ],
+        ))
+    };
     install();
     install();
     git(&[
         "add",
         ".gitignore",
         ".env",
-        "raplace.toml",
+        "hook base.toml",
+        "hook config/values.toml",
         "template/file.j2",
     ]);
     git(&["commit", "-qm", "fixture"]);
@@ -204,4 +232,64 @@ fn git_hook_renders_without_staging() {
     write(dir, ".hooks/pre-commit", "#!/bin/sh\nexit 0\n");
     assert!(!run(dir, BIN, &["hook", "--install"]).status.success());
     assert_eq!(text(dir, ".hooks/pre-commit"), "#!/bin/sh\nexit 0\n");
+}
+
+#[test]
+fn create_config_flag_prints_or_writes_and_default_overwrite_is_no() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let printed = success(run(root, BIN, &["--create-config"]));
+    assert!(printed.contains("[[template]]"));
+    assert!(!root.join("raplace.toml").exists());
+    assert!(success(run(root, BIN, &["--create-config", "raplace.toml"])).is_empty());
+    assert_eq!(text(root, "raplace.toml"), printed);
+    write(root, "raplace.toml", "[value]\nproject='custom'\n");
+    let declined = run(root, BIN, &["--create-config", "raplace.toml"]);
+    assert!(declined.status.success() && declined.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&declined.stderr).ends_with("? [y/N] "));
+    assert_eq!(text(root, "raplace.toml"), "[value]\nproject='custom'\n");
+    assert!(
+        !run(root, BIN, &["--create-config", "other.toml", "render"])
+            .status
+            .success()
+    );
+    assert!(!root.join("other.toml").exists());
+}
+
+#[test]
+fn config_flags_select_only_the_requested_inputs() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(root, "raplace.toml", "[value]\nname='base'\n");
+    write(
+        root,
+        ".raplace/values.toml",
+        "[value]\nname='default dir'\n",
+    );
+    write(root, "chosen.toml", "[value]\nname='chosen file'\n");
+    write(
+        root,
+        "parts/values.toml",
+        "[value]\nname='chosen directory'\n",
+    );
+    write(root, "template/name.j2", "{{ name }}");
+    for (args, expected) in [
+        (&["render"][..], "default dir"),
+        (&["--config-file", "chosen.toml", "render"], "chosen file"),
+        (&["render", "--config", "chosen.toml"], "chosen file"),
+        (&["render", "--config-dir", "parts"], "chosen directory"),
+        (
+            &[
+                "render",
+                "--config-file",
+                "chosen.toml",
+                "--config-dir",
+                "parts",
+            ],
+            "chosen directory",
+        ),
+    ] {
+        success(run(root, BIN, args));
+        assert_eq!(text(root, "name"), expected);
+    }
 }

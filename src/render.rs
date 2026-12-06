@@ -56,7 +56,7 @@ fn check_parent(output: &Path, path: &Path) -> Result<()> {
 
 pub fn run(cli: &Cli) -> Result<()> {
     let root = cli.root.canonicalize()?;
-    let config = Config::load(&root.join(&cli.config))?;
+    let config = Config::load(&root, cli.config_file.as_deref(), cli.config_dir.as_deref())?;
     let output = root.join(&cli.output);
     fs::create_dir_all(&output)?;
     let output = output.canonicalize()?;

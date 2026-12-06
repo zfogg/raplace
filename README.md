@@ -62,6 +62,10 @@ Sometimes the same string has to go into a Bash argument, a Vim command, or a C 
 
 ```
 
+Once `raplace.toml` starts getting crowded, give it a `.raplace/` directory. I can keep palette values in `palette.toml`, help strings in `help.toml`, and add another file as the project grows. Raplace reads the top-level `.toml` files in filename order. If there’s a `raplace.toml` in the project root, it goes first. Tables merge, later values win, and `[[template]]` entries accumulate. Paths inside every file are relative to the project root.
+
+Use `raplace render --config-file raplace.toml` or `raplace render --config-dir .raplace/` to choose your inputs explicitly. Pass both to load the file before the directory. `raplace --create-config` prints a starter to stdout. `raplace --create-config raplace.toml` writes it and asks `[y/N]` if the file already exists.
+
 ## Let the build and Git run it
 
 If you have `template/config.h.j2`, export the embedded CMake module with `raplace cmake --file cmake/Raplace.cmake` and wire it up like this in CMake 3.20 or later.
