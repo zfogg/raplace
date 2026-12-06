@@ -62,7 +62,11 @@ Sometimes the same string has to go into a Bash argument, a Vim command, or a C 
 
 ```
 
-Once `raplace.toml` starts getting crowded, give it a `.raplace/` directory. I can keep palette values in `palette.toml`, help strings in `help.toml`, and add another file as the project grows. Raplace reads the top-level `.toml` files in filename order. If there’s a `raplace.toml` in the project root, it goes first. Tables merge, later values win, and `[[template]]` entries accumulate. Paths inside every file are relative to the project root.
+Once `raplace.toml` starts getting crowded, make a `.raplace/` directory. I can keep palette values in `palette.toml`, help strings in `help.toml`, and give the project’s main config a home at `.raplace/config.toml`. Raplace reads the main config first. In an ordinary project directory it’s called `raplace.toml`. Inside `.raplace/` it’s called `config.toml`. Projects with no local config can fall back to `~/.config/raplace/config.toml`.
+
+If you create `.raplace/` alongside `raplace.toml`, Raplace offers to move the main file into `.raplace/config.toml`. A `raplace.toml` already inside `.raplace/` gets the same offer. Type `y` and press Enter to move it and keep going. Enter on its own, `n`, or closed stdin stops the run. If two files could be the main config, move or remove one before running again.
+
+The rest of the top-level `.toml` files are sorted by a keyed BLAKE3 hash of their names relative to the config directory, such as `palette.toml`. Raplace derives the key from the ASCII bytes `raplace` and a fixed context string. It normalizes names to Unicode NFC and breaks hash ties by normalized filename. Tables merge, later values win, and `[[template]]` entries accumulate. Paths inside every file are relative to the project root.
 
 Use `raplace render --config-file raplace.toml` or `raplace render --config-dir .raplace/` to choose your inputs explicitly. Pass both to load the file before the directory. `raplace --create-config` prints a starter to stdout. `raplace --create-config raplace.toml` writes it and asks `[y/N]` if the file already exists.
 
@@ -88,6 +92,8 @@ Run `raplace hook --install` to refresh generated files on commit, checkout, mer
 ## The tarball is because of Windows
 
 Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run puts an index and an uncompressed tarball under `build/raplace/`. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Rendering runs in parallel across the available CPUs. Set `--jobs` if you want to give the rest of your build some room.
+
+Raplace keeps the archive reads in disk order, then sorts the render queue with the same function it uses for config fragments. Templates use repository-relative paths with `/` separators as their hash input. The queue order is repeatable across machines. Workers finish whenever they’re done.
 
 If you restore template contents while preserving their old timestamps on Windows, clear the cache before rendering again.
 

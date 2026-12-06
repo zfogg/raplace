@@ -10,6 +10,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod layout;
 #[cfg(test)]
 mod tests;
 
@@ -42,14 +43,7 @@ pub fn create(
     };
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {
-            write!(prompt, "Overwrite {}? [y/N] ", path.display())?;
-            prompt.flush()?;
-            let mut answer = String::new();
-            input.read_line(&mut answer)?;
-            if !["y", "yes"]
-                .iter()
-                .any(|yes| answer.trim().eq_ignore_ascii_case(yes))
-            {
+            if !confirm(input, prompt, format_args!("Overwrite {}?", path.display()))? {
                 return Ok(());
             }
             crate::render::write(path, STARTER.as_bytes())
@@ -71,6 +65,19 @@ pub fn create(
     }
 }
 
+fn confirm(
+    input: &mut impl BufRead,
+    prompt: &mut impl Write,
+    question: std::fmt::Arguments<'_>,
+) -> Result<bool> {
+    write!(prompt, "{question} [y/N] ")?;
+    prompt.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    let answer = answer.trim();
+    Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
+}
+
 fn merge(base: &mut toml::Table, overlay: toml::Table, root: bool) {
     use toml::Value::{Array, Table};
     for (key, value) in overlay {
@@ -82,24 +89,6 @@ fn merge(base: &mut toml::Table, overlay: toml::Table, root: bool) {
             }
         }
     }
-}
-
-fn fragments(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut paths = Vec::new();
-    for entry in
-        fs::read_dir(dir).with_context(|| format!("reading config directory {}", dir.display()))?
-    {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "toml") && entry.file_type()?.is_file() {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-    if paths.is_empty() {
-        bail!("no TOML files in config directory {}", dir.display());
-    }
-    Ok(paths)
 }
 
 #[derive(Deserialize)]
@@ -154,28 +143,22 @@ pub fn text(path: &Path) -> Result<String> {
 }
 
 impl Config {
-    pub fn load(root: &Path, file: Option<&Path>, dir: Option<&Path>) -> Result<Self> {
-        let mut paths = Vec::new();
-        if file.is_none() && dir.is_none() {
-            let default_file = root.join("raplace.toml");
-            let default_dir = root.join(".raplace");
-            if default_file.try_exists()? {
-                paths.push(default_file);
-            }
-            if default_dir.try_exists()? {
-                paths.extend(fragments(&default_dir)?);
-            }
-            if paths.is_empty() {
-                bail!("no raplace.toml or .raplace/ in {}", root.display());
-            }
-        } else {
-            if let Some(file) = file {
-                paths.push(root.join(file));
-            }
-            if let Some(dir) = dir {
-                paths.extend(fragments(&root.join(dir))?);
-            }
-        }
+    pub fn load(
+        root: &Path,
+        file: Option<&Path>,
+        dir: Option<&Path>,
+        home: Option<&Path>,
+        input: &mut impl BufRead,
+        prompt: &mut impl Write,
+    ) -> Result<Self> {
+        let paths = layout::paths(root, file, dir, home, |from, to| {
+            writeln!(prompt, "Expected the main config at {}.", to.display())?;
+            confirm(
+                input,
+                prompt,
+                format_args!("Move {} to {}?", from.display(), to.display()),
+            )
+        })?;
         let mut merged = toml::Table::new();
         for path in paths {
             let source = text(&path)?;

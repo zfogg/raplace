@@ -56,7 +56,14 @@ fn check_parent(output: &Path, path: &Path) -> Result<()> {
 
 pub fn run(cli: &Cli) -> Result<()> {
     let root = cli.root.canonicalize()?;
-    let config = Config::load(&root, cli.config_file.as_deref(), cli.config_dir.as_deref())?;
+    let config = Config::load(
+        &root,
+        cli.config_file.as_deref(),
+        cli.config_dir.as_deref(),
+        std::env::home_dir().as_deref(),
+        &mut std::io::stdin().lock(),
+        &mut std::io::stderr().lock(),
+    )?;
     let output = root.join(&cli.output);
     fs::create_dir_all(&output)?;
     let output = output.canonicalize()?;
@@ -123,7 +130,8 @@ pub fn run(cli: &Cli) -> Result<()> {
 
     let engine = environment();
     let values = Value::from_serialize(context);
-    let rendered: Result<Vec<_>> = pending
+    let pending = crate::order::sorted(pending, |(source, ..)| source)?;
+    let rendered: Vec<Result<_>> = pending
         .into_par_iter()
         .map(|(source, target, bytes)| {
             let path = output.join(target);
@@ -137,7 +145,8 @@ pub fn run(cli: &Cli) -> Result<()> {
             Ok((source, path, value))
         })
         .collect();
-    let written: Result<Vec<_>> = rendered?
+    let rendered = rendered.into_iter().collect::<Result<Vec<_>>>()?;
+    let written: Result<Vec<_>> = rendered
         .into_par_iter()
         .map(|(source, path, value)| {
             publish(&path, value.as_bytes())?;

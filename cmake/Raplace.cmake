@@ -59,5 +59,6 @@ function(raplace_add_target name)
     COMMAND ${command}
     BYPRODUCTS ${byproducts}
     COMMENT "Updating Raplace templates"
+    USES_TERMINAL
     VERBATIM)
 endfunction()

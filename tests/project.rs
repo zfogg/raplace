@@ -260,7 +260,7 @@ fn create_config_flag_prints_or_writes_and_default_overwrite_is_no() {
 fn config_flags_select_only_the_requested_inputs() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
-    write(root, "raplace.toml", "[value]\nname='base'\n");
+    write(root, ".raplace/config.toml", "[value]\nname='base'\n");
     write(
         root,
         ".raplace/values.toml",

@@ -2,6 +2,7 @@ mod cache;
 mod config;
 mod escape;
 mod hook;
+mod order;
 mod render;
 
 use anyhow::{Result, bail};
@@ -17,7 +18,7 @@ struct Cli {
     /// Read a TOML configuration file (relative to the project root unless absolute)
     #[arg(long, visible_alias = "config", global = true)]
     config_file: Option<PathBuf>,
-    /// Read TOML configuration fragments in filename order
+    /// Read TOML configuration fragments in Raplace's deterministic hash order
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
     /// Print a starter config or write it to FILE
