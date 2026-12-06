@@ -109,6 +109,34 @@ If you restore template contents while preserving their old timestamps on Window
 
 In one Windows run with 1,600 little templates, the debug binary took 1.96 seconds on the first run, 0.14 seconds on a warm run, and 0.17 seconds after editing one template. That edit added 1 KiB to the tarball. That's the workflow I wanted. Change a line, hit build, get back to what I was doing.
 
+## Benchmarks
+
+On a Ryzen 7 5800X under Arch WSL, Raplace rendered **512 text files in 168 ms** in ASCII mode and **512 raw binary files in 124 ms** in binary mode. Each file used different, seeded input data and ran a 48-row loop with nested conditionals and a file import. Every timed output matched the expected SHA-256 digest.
+
+| Engine | ASCII-compatible text | Raw binary |
+| --- | ---: | ---: |
+| Raplace `--encoding=ascii` | **167.5 ms** | — |
+| Raplace `--encoding=utf8` | 180.5 ms | — |
+| Raplace `--encoding=binary` | 207.0 ms | **123.5 ms** |
+| [CMake](https://github.com/Kitware/CMake) 4.4.5 | 320.3 ms | — |
+| [Mustach](https://github.com/paul-chambers/mustach) 1.2.2 | 437.1 ms | — |
+| [Tera CLI](https://github.com/chevdor/tera-cli) 0.5.1 | 637.8 ms | — |
+| [Jinja2](https://github.com/pallets/jinja) 3.1.6 | 808.8 ms | — |
+| [MiniJinja CLI](https://github.com/mitsuhiko/minijinja/tree/main/minijinja-cli) 2.24.0 | 827.5 ms | — |
+| [gomplate](https://github.com/hairyhenderson/gomplate) 5.3.1 | 1,262.8 ms | 653.6 ms |
+
+Times are medians of seven rounds after one warmup, with 16 logical CPUs available. The harness shuffles engine order each round. It starts each timed run with an empty output directory and measures input reads, rendering, and writing the files. Raplace reuses its warm source archive. Fixture creation and output verification happen outside the timed section. CMake, Jinja2, and gomplate get 16 parallel batches, while the single-template CLIs get up to 16 parallel processes. Mustach was built with `-O3`. The dashes mark combinations outside the measured workload.
+
+The [benchmark script](scripts/benchmark.py) also works as a fixture generator. `generate --help` lists seven template languages, file counts, row counts, payload sizes, encodings, and seeds. Install the named CLIs on `PATH` and install Jinja2 into the Python environment running the script.
+
+```sh
+cargo build --release --locked
+python scripts/benchmark.py generate /tmp/raplace-text --template-language=all
+python scripts/benchmark.py run /tmp/raplace-text --raplace "$PWD/target/release/raplace" --jobs 16 --rounds 7
+python scripts/benchmark.py generate /tmp/raplace-raw --template-language=all --corpus=binary
+python scripts/benchmark.py run /tmp/raplace-raw --raplace "$PWD/target/release/raplace" --jobs 16 --rounds 7
+```
+
 ## Tests
 
 `cargo test --locked` covers rendering, Git hooks, and incremental CMake/Ninja builds. The escaping tests exercise real Bash, Zsh, Fish, Vim, Neovim, and GNU `getopt_long`. On Linux, set `RAPLACE_REQUIRE_TOOLS=1` to require the external tools. Point `RAPLACE_LIBFLAGS_SOURCE` at a recursive checkout of libflags to run the ascii-chat argument cases against the real parser.
