@@ -4,6 +4,7 @@ mod escape;
 mod hook;
 mod order;
 mod render;
+mod workers;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
@@ -33,7 +34,7 @@ struct Cli {
     /// Additional dotenv overlay, applied last (repeatable)
     #[arg(long, global = true)]
     env: Vec<PathBuf>,
-    /// Rayon workers (defaults to available logical CPUs)
+    /// Rendering workers (overrides RAPLACE_TEMPLATING_CORES)
     #[arg(long, global = true)]
     jobs: Option<std::num::NonZeroUsize>,
     #[command(subcommand)]
@@ -69,13 +70,11 @@ fn run(cli: Cli) -> Result<()> {
             &mut std::io::stderr().lock(),
         );
     }
-    if let Some(jobs) = cli.jobs {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(jobs.get())
-            .build_global()?;
-    }
     match cli.command {
-        Some(Command::Render) => render::run(&cli),
+        Some(Command::Render) => {
+            workers::initialize(cli.jobs)?;
+            render::run(&cli)
+        }
         Some(Command::Cmake { file }) => {
             let module = include_str!("../cmake/Raplace.cmake");
             if let Some(file) = file {
