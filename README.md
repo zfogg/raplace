@@ -58,7 +58,7 @@ export const {{ item.name }} = {{ item.value | tojson }};
 
 ```sh
 raplace render
-raplace render --output build/generated --env .env.development
+raplace render --output build/generated --cache build/raplace/development --env .env.development
 ```
 
 ## Escape and unescape
@@ -97,7 +97,9 @@ or print it with `raplace cmake`. CMake 3.20 or later is required.
 
 ```cmake
 include(cmake/Raplace.cmake)
-raplace_add_target(templates OUTPUTS config.h)
+raplace_add_target(templates
+  CACHE_DIR "${CMAKE_BINARY_DIR}/raplace/cmake"
+  OUTPUTS config.h)
 add_executable(app main.c)
 add_dependencies(app templates)
 target_include_directories(app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -107,6 +109,11 @@ CMake renders once at configure time and refreshes before dependent targets
 build. Declare generated files that CMake consumes in `OUTPUTS`. New template
 files are discovered on the next build. If a new generated source needs a new
 entry in the CMake target, declare that source in CMake as well.
+
+When Git hooks and CMake generate the same files, install the hook with the
+same output and cache paths. For the CMake example above, run
+`raplace hook --install --output build/generated --cache build/raplace/cmake`
+from the project root.
 
 ## Incremental cache
 
