@@ -334,3 +334,122 @@ fn editor_open_write_and_literal_search() {
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn ascii_chat_value_forms_through_real_libflags() {
+    let Some(source) = std::env::var_os("RAPLACE_LIBFLAGS_SOURCE") else {
+        eprintln!("set RAPLACE_LIBFLAGS_SOURCE to run the libflags parser fixture");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("CMakeLists.txt"),
+        r#"
+cmake_minimum_required(VERSION 3.24)
+project(raplace_libflags_fixture LANGUAGES C CXX)
+add_subdirectory("$ENV{RAPLACE_LIBFLAGS_SOURCE}" libflags EXCLUDE_FROM_ALL)
+add_executable(flag input.c)
+target_link_libraries(flag PRIVATE libflags)
+"#,
+    )
+    .unwrap();
+    fs::write(dir.path().join("input.c"), include_str!("libflags.c")).unwrap();
+    success(
+        Command::new("cmake")
+            .current_dir(dir.path())
+            .env("RAPLACE_LIBFLAGS_SOURCE", source)
+            .args([
+                "-S",
+                ".",
+                "-B",
+                "build",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ])
+            .output()
+            .unwrap(),
+    );
+    success(
+        Command::new("cmake")
+            .current_dir(dir.path())
+            .args(["--build", "build", "--target", "flag"])
+            .output()
+            .unwrap(),
+    );
+    let executable = dir.path().join("build/flag");
+    let pairs = [("'", r"'\''")];
+    let quote = |text: &str| {
+        let escaped = convert(text, rules(&pairs), false).unwrap();
+        assert_eq!(convert(&escaped, rules(&pairs), true).unwrap(), text);
+        format!("'{escaped}'")
+    };
+    let executable = quote(executable.to_str().unwrap());
+    let url = "https://example.test/a?query=a%20b&other=x'y=$value#☃";
+    for (idx, palette) in [
+        "standard", "blocks", "digital", "minimal", "cool", "custom", "braille",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let chars = ARGV[idx];
+        let arguments = format!(
+            "-P={} -C {} --url={} --speakers-index -1 --port=27224 --volume 0.375 --zalgo --flip-x=false -- {}",
+            quote(palette),
+            quote(chars),
+            quote(url),
+            quote("--literal")
+        );
+        let output = shell(
+            "bash",
+            &["--noprofile", "--norc", "-s"],
+            &format!("{executable} {arguments}\n"),
+        );
+        let line = format!("{idx},-1,7,27224,0,1,0.375\n");
+        assert_eq!(
+            output,
+            [
+                chars.as_bytes(),
+                b"\0",
+                url.as_bytes(),
+                b"\0",
+                line.as_bytes(),
+                b"--literal\0"
+            ]
+            .concat()
+        );
+    }
+    for (argument, digit) in [
+        ("--zalgo=10", 10),
+        ("--zalgo 1", 1),
+        ("--zalgo '4'", 4),
+        ("--zalgo", 7),
+    ] {
+        let output = shell(
+            "bash",
+            &["--noprofile", "--norc", "-s"],
+            &format!("{executable} --palette-chars='--' {argument} --flip-x\n"),
+        );
+        assert_eq!(
+            output,
+            format!("--\0\00,0,{digit},0,1,0,0.000\n").into_bytes()
+        );
+    }
+    for assignment in [
+        format!("--palette={}", quote("cool shades")),
+        format!("--zalgo={}", quote("11")),
+        format!("--zalgo={}", quote("1 0")),
+        format!("--port={}", quote("27224/tcp")),
+        format!("--speakers-index={}", quote("one")),
+        format!("--volume={}", quote("half")),
+        format!("--flip-x={}", quote("maybe")),
+        "--palette-chars --".to_owned(),
+    ] {
+        shell(
+            "bash",
+            &["--noprofile", "--norc", "-s"],
+            &format!("{executable} {assignment}\ntest $? -eq 2\n"),
+        );
+    }
+}

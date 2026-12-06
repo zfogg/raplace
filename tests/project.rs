@@ -182,6 +182,7 @@ fn git_hook_renders_without_staging() {
     let git = |args: &[&str]| success(run(dir, "git", args));
     git(&["init", "-q"]);
     git(&["config", "user.name", "Raplace test"]);
+    git(&["config", "commit.gpgsign", "false"]);
     git(&["config", "user.email", "test@example.com"]);
     git(&["config", "core.hooksPath", ".hooks"]);
     let install = || success(run(dir, BIN, &["hook", "--install"]));
