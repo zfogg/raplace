@@ -1,0 +1,228 @@
+# Configuration file reference
+
+Raplace reads UTF-8 TOML. The five top-level settings are `env`, `template`, `value`, `data`, and `import`. Each is optional. Unknown top-level keys and unknown fields in template and import entries are errors. Names under `[value]`, `[data]`, and `[import]` become template variables.
+
+```toml
+# raplace.toml
+env = [".env", ".env.local"] # Shared dotenv first, local overrides second
+
+[[template]]
+root = "template" # Scan this directory for .j2 files
+output = "."     # Write directly under the render output directory
+
+[value]
+project = "ascii-chat" # Use {{ project }}
+
+[data]
+options = "config/options.json" # Parse into structured data
+
+[import]
+certificate = "cert/public.pem" # Read the entire file as one string
+```
+
+Put top-level assignments such as `env` and `template = []` before any table headers. In TOML, assignments after `[value]` belong to that table until another header begins.
+
+## Config discovery
+
+The project root is the working directory unless you pass `--root`. With neither `--config-file` nor `--config-dir`, Raplace searches there first.
+
+- With no `.raplace/` directory, the project file is `raplace.toml`.
+- In `.raplace/`, `config.toml` is optional and loads first. Fragments can stand alone. An empty `.raplace/` is an error.
+- A lone legacy `raplace.toml` next to or inside `.raplace/` triggers a prompt to move it to `.raplace/config.toml`. Answer `y` or `yes` to move it and continue. Blank input, a negative answer, or closed stdin stops the render. If two main candidates exist, move or remove one.
+- With no project config, Raplace checks `~/.config/raplace/config.toml` as a single file, then `~/.raplace/` as a managed directory.
+
+`--config-file` (alias `--config`) selects a file. Selecting `raplace.toml` or a main candidate inside `.raplace/` uses the managed discovery and migration rules there. An ordinary file such as `settings.toml` loads by itself. `--config-dir` selects a directory. A directory named `.raplace` uses the managed rules. An ordinary directory loads its direct TOML files as fragments with no special main filename. With both flags, the file or its managed group loads before the directory or its group. The same path is loaded once.
+
+Fragments are regular files ending in lowercase `.toml` directly in the selected directory. Subdirectories and symlinks are skipped. Raplace normalizes each filename to Unicode NFC, sorts by keyed BLAKE3 hash bytes, and breaks hash ties by normalized filename. The key uses the bytes `raplace` and the context `zfogg/raplace deterministic file ordering v1`. Filenames that normalize to the same name are an error.
+
+```sh
+raplace --create-config              # Print a starter
+raplace --create-config raplace.toml # Write a starter, prompt before overwriting
+raplace render --config-dir .raplace
+raplace render --config-file settings.toml --config-dir settings
+raplace render --config-file '~/.raplace/config.toml'
+```
+
+Relative CLI config selectors and relative paths inside TOML start at the project root, even when the config file lives elsewhere. CLI config selectors also accept absolute paths and `~/`.
+
+## `env`
+
+An array of dotenv paths. Defaults to `[".env", ".env.local"]`. An explicit list replaces the default. `env = []` disables config-defined dotenv files.
+
+```toml
+# Load these in order. Later assignments to a name win.
+env = ["config/shared.env", "config/local.env"]
+```
+
+Paths can be project-relative or absolute. A leading `~` in this TOML field is literal. Missing config-defined files are skipped. Repeatable CLI `--env PATH` files are required and load last in command-line order. Unreadable files and malformed dotenv syntax stop the render.
+
+```dotenv
+# config/shared.env
+profile=release
+retries=3
+message="first line
+second line"
+literal='${profile}'
+expanded="${profile}/assets"
+```
+
+Dotenv assignments become strings, so `retries` is `"3"`. Unquoted and double-quoted values can expand `$NAME` or `${NAME}`. Expansion checks the process environment first, then earlier assignments in the same file. Single quotes preserve the dollar expression. Each file has its own expansion scope. Process environment variables do not automatically become template variables.
+
+## `[[template]]`
+
+An array of source mappings.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `root` | Yes | Project-relative directory to scan. `"."` scans from the project root. |
+| `output` | No | Subdirectory under the CLI destination. Omit it or use `"."` to write directly there. |
+
+```toml
+[[template]]
+# With --output build/generated, template/native/ascii/options.h.j2
+# becomes build/generated/include/ascii/options.h.
+root = "template/native"
+output = "include"
+
+[[template]]
+# template/browser/options.ts.j2 becomes build/generated/web/options.ts.
+root = "template/browser"
+output = "web"
+```
+
+Without `template`, Raplace scans `template/` with no output prefix. Top-level `template = []` gives no mappings when no other config contributes any. Fragments append mappings, so an empty fragment list leaves earlier mappings in place.
+
+Paths cannot be absolute or contain `..`. A missing `root` contributes no files. An existing root must resolve to a directory within the project. Raplace scans regular files ending in lowercase `.j2` recursively and strips that suffix from generated names. It honors repository ignore rules, includes eligible hidden files, and does not follow symlinks during the walk. It skips `.git`, the cache, and a separate destination directory below the source root. Duplicate source or destination mappings and file-versus-directory destination collisions are errors. On Windows, destination collision checks ignore case.
+
+CLI `--output` selects the common destination and defaults to the project root. CLI `--cache` selects the archive and index directory and defaults to `build/raplace`. Use separate caches for different source or destination directories.
+
+## `[value]`
+
+Literal template variables. Use TOML strings, booleans, numbers, arrays, inline tables, nested tables, and arrays of tables.
+
+```toml
+[value]
+project = "ascii-chat"       # {{ project }}
+enabled = true               # {% if enabled %}...{% endif %}
+port = 8080                  # Integer
+ratio = 1.25                 # Floating-point number
+limits = [8, 16, 32]         # {% for limit in limits %}...{% endfor %}
+build_id = 'a\b'             # Literal string, keeps the backslash
+banner = """
+First line
+Second line
+"""                         # Multiline basic string
+server = { host = "localhost", port = 8080 } # {{ server.host }}
+
+[value.browser]
+theme = "dark"               # {{ browser.theme }}
+
+[[value.palettes]]
+name = "standard"
+help = "Standard ASCII palette"
+
+[[value.palettes]]
+name = "braille"
+help = "Braille dots"
+```
+
+For JSON null, use a JSON file under `[data]`. In a template, pipe a value into `tojson` for JSON or `tocstruct` for a C initializer. See the [C examples in the guide](guide.md#use-the-same-data-in-c).
+
+## `[data]`
+
+A map from variable names to structured data files. Each value is a project-relative path string. Absolute paths and `..` are rejected. Lowercase `.toml` files are parsed as TOML. Other extensions are parsed as JSON.
+
+```toml
+[data]
+# A JSON object with "default" gives you {{ palettes.default }}.
+palettes = "config/palettes.json"
+
+# A TOML table [primary] with a key name gives you {{ hosts.primary.name }}.
+hosts = "config/hosts.toml"
+```
+
+Each file becomes one variable with its structure intact. JSON arrays and scalars are valid. A missing or invalid file stops the render. A same-named `[value]` entry is replaced as a whole.
+
+## `[import]`
+
+A map from names to whole-file values or inline Base64. Text imports keep line breaks and the final newline. Import paths are project-relative, with `~/` for paths relative to your home. Absolute paths and `..` are rejected.
+
+### Path string
+
+The short form reads the whole file as UTF-8. It is equivalent to `{ path = "...", encoding = "utf8" }`.
+
+```toml
+[import]
+# {{ certificate }} is one string containing the whole PEM file.
+certificate = "cert/public.pem"
+```
+
+### File table
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `path` | Yes | Input file path. |
+| `decode` | No | `"base64"` decodes the file first. Omit it to use the original bytes. |
+| `encoding` | No | How to interpret the bytes after decoding. Defaults to `"utf8"`. |
+
+```toml
+[import]
+serial = { path = "config/serial.txt", encoding = "ascii" } # Direct ASCII file
+fragment = { path = "~/.raplace/fragment.bin", encoding = "binary" } # Raw bytes
+caption = { path = "config/caption.b64", decode = "base64", encoding = "utf8" }
+tag = { path = "config/tag.b64", decode = "base64", encoding = "ascii" }
+payload = { path = "config/payload.b64", decode = "base64", encoding = "binary" }
+```
+
+### Inline Base64 table
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `base64` | Yes | Base64 text as a TOML string. Multiline strings work. |
+| `encoding` | No | How to interpret the decoded bytes. Defaults to `"binary"`. |
+
+```toml
+[import]
+header = { base64 = "AP8=" }                         # Bytes 00 FF
+greeting = { base64 = "aGVsbG8=", encoding = "ascii" } # Text "hello"
+
+# The same table form written as a named TOML table, decoding to "café".
+[import.label]
+base64 = """
+Y2Fm
+w6k=
+"""
+encoding = "utf8"
+```
+
+Both forms use standard Base64 with padding where required. ASCII whitespace in the encoded text is ignored. Invalid Base64 is an error. Use `path` with optional `decode` for a file, or `base64` for an inline value.
+
+### `encoding` values
+
+| Setting | Imported value |
+| --- | --- |
+| `"utf8"` | Text. Invalid UTF-8 is an error. |
+| `"ascii"` | Text. Bytes above `0x7F` are rejected. |
+| `"binary"` | Raw bytes, including NUL and invalid UTF-8. |
+
+Import `encoding` applies to one value. CLI `--encoding=utf8|ascii|binary` applies to template sources and their output. The CLI defaults to UTF-8. ASCII mode validates both sides. A binary import in the final context requires `--encoding=binary` even if no template references it. Use direct substitution such as `{{ payload }}` to preserve the bytes. See the [binary example and GPG round trip](guide.md#when-the-file-is-bytes).
+
+## Merge and override rules
+
+1. **TOML file merge.** Later scalars and arrays replace earlier ones. Tables merge recursively. `[[template]]` mappings append. A later definition of a named `[import]` replaces that whole import entry. Each file is validated independently before merging.
+2. **Template values.** From lowest to highest precedence, values come from `[value]`, `[data]`, `[import]`, the files in `env`, then CLI `--env` files. At this stage a name replaces the whole variable, including a nested object or binary value.
+
+```toml
+# .raplace/config.toml
+[import]
+payload = { path = "packet.bin", encoding = "binary" }
+```
+
+```toml
+# .raplace/local.toml
+[import]
+# Replace both the input and encoding. payload is now the text "hi".
+payload = { base64 = "aGk=", encoding = "ascii" }
+```
+
+Render-wide `jobs`, `cache`, `output`, and `encoding` are CLI options. Set the default worker count in the process environment with `RAPLACE_TEMPLATING_JOBS` or pass `--jobs` for one invocation.

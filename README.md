@@ -8,6 +8,8 @@ That's Raplace. The name is basically “replace,” which is what I wanted to d
 
 The [Raplace guide](docs/guide.md) walks through the first render, binary imports, a GPG round trip, and the Git and CMake setup.
 
+The [configuration file reference](docs/config-file-reference.md) covers every TOML key, its default, and how it merges with other files.
+
 ## Try it with two palettes
 
 ```sh
