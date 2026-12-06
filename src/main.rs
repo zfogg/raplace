@@ -1,4 +1,5 @@
 mod config;
+mod escape;
 mod render;
 
 use anyhow::Result;

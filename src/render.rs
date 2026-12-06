@@ -31,6 +31,7 @@ pub fn environment() -> Environment<'static> {
     engine.set_auto_escape_callback(|_| AutoEscape::None);
     engine.set_undefined_behavior(UndefinedBehavior::Strict);
     engine.set_keep_trailing_newline(true);
+    crate::escape::register(&mut engine);
     engine
 }
 
