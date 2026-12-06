@@ -39,3 +39,6 @@ pub fn register(engine: &mut Environment<'_>) {
     engine.add_filter("escape", escape);
     engine.add_filter("unescape", unescape);
 }
+
+#[cfg(test)]
+mod test;

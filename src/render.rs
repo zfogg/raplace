@@ -28,7 +28,7 @@ pub fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     write(path, bytes)
 }
 
-fn environment() -> Environment<'static> {
+pub(crate) fn environment() -> Environment<'static> {
     let mut engine = Environment::new();
     engine.set_auto_escape_callback(|_| AutoEscape::None);
     engine.set_undefined_behavior(UndefinedBehavior::Strict);

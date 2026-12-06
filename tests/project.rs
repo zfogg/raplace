@@ -1,0 +1,206 @@
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_raplace");
+
+fn run(dir: &Path, program: &str, args: &[&str]) -> Output {
+    Command::new(program)
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn success(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn write(dir: &Path, path: &str, text: &str) {
+    let path = dir.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn text(dir: &Path, path: &str) -> String {
+    fs::read_to_string(dir.join(path)).unwrap()
+}
+
+#[test]
+fn archive_layers_edits_additions_removals_and_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    write(
+        dir,
+        "raplace.toml",
+        "[value]\nname='base'\n[import]\ncert='cert.pem'\n[data]\nentry='entry.json'\n",
+    );
+    write(dir, ".env", "name=committed\n");
+    write(dir, ".env.local", "name=local\n");
+    let cert = format!(
+        "-----BEGIN PUBLIC KEY-----\r\n{}\r\n-----END PUBLIC KEY-----\n",
+        "AB😀=/+".repeat(20000)
+    );
+    write(dir, "cert.pem", &cert);
+    write(dir, "entry.json", "[1,2,3]");
+    write(
+        dir,
+        "template/a.j2",
+        "{% set x = entry[0] %}{% if x == 1 %}{{ name }}{% endif %}\n{% for n in entry %}{{ n }}{% endfor %}\n{{ cert }}",
+    );
+    write(dir, "template/b.j2", "unchanged");
+    let render = || success(run(dir, BIN, &["render"]));
+    render();
+    assert_eq!(text(dir, "a"), format!("local\n123\n{cert}"));
+    let archive = || {
+        fs::read_dir(dir.join("build/raplace"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|ext| ext == "tar"))
+            .unwrap()
+    };
+    let first = archive();
+    let size = fs::metadata(&first).unwrap().len();
+    let modified = |path| fs::metadata(dir.join(path)).unwrap().modified().unwrap();
+    let timestamp = modified("b");
+    render();
+    assert_eq!(fs::metadata(&first).unwrap().len(), size);
+    write(dir, "template/a.j2", "{{ name }} updated");
+    render();
+    assert_eq!(archive(), first);
+    assert_eq!(fs::metadata(&first).unwrap().len(), size + 1024);
+    fs::remove_file(dir.join(".env.local")).unwrap();
+    render();
+    assert_eq!(text(dir, "a"), "committed updated");
+    let long_path = format!("{}/{}.txt", "path".repeat(28), "part".repeat(38));
+    write(dir, &format!("template/{long_path}.j2"), "{{ missing }}");
+    assert!(!run(dir, BIN, &["render"]).status.success());
+    assert!(!dir.join(&long_path).exists());
+    write(dir, ".env.local", "missing=present");
+    let mut children: Vec<_> = (0..4)
+        .map(|_| {
+            Command::new(BIN)
+                .args(["render", "--jobs", "2"])
+                .current_dir(dir)
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in &mut children {
+        assert!(child.wait().unwrap().success());
+    }
+    assert_eq!(text(dir, &long_path), "present");
+    fs::remove_file(dir.join("template/a.j2")).unwrap();
+    render();
+    assert!(!dir.join("a").exists());
+    assert!(!first.exists());
+    assert_eq!(modified("b"), timestamp);
+    let file = fs::File::open(archive()).unwrap();
+    assert_eq!(tar::Archive::new(file).entries().unwrap().count(), 2);
+}
+
+#[test]
+fn cmake_ninja_rebuilds_only_on_output_change() {
+    if Command::new("cmake").arg("--version").output().is_err()
+        || Command::new("ninja").arg("--version").output().is_err()
+    {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    write(dir, "raplace.toml", "[value]\ntext='one'\n");
+    write(dir, "template/input.txt.j2", "{{ text }}");
+    let module = success(run(dir, BIN, &["cmake"]));
+    success(run(dir, BIN, &["cmake", "--file", "Raplace.cmake"]));
+    assert_eq!(text(dir, "Raplace.cmake"), module);
+    write(
+        dir,
+        "CMakeLists.txt",
+        r#"
+cmake_minimum_required(VERSION 3.20)
+project(check NONE)
+include(Raplace.cmake)
+raplace_add_target(templates EXECUTABLE "$ENV{CHECK_RAPLACE}" OUTPUTS input.txt)
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/consumer.txt"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_BINARY_DIR}/generated/input.txt" "${CMAKE_BINARY_DIR}/consumer.txt"
+  DEPENDS "${CMAKE_BINARY_DIR}/generated/input.txt")
+add_custom_target(consumer ALL DEPENDS "${CMAKE_BINARY_DIR}/consumer.txt")
+add_dependencies(consumer templates)
+"#,
+    );
+    success(
+        Command::new("cmake")
+            .current_dir(dir)
+            .args(["-G", "Ninja", "-S", ".", "-B", "build"])
+            .env("CHECK_RAPLACE", BIN)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(text(dir, "build/generated/input.txt"), "one");
+    let build = || success(run(dir, "cmake", &["--build", "build"]));
+    build();
+    let modified = || {
+        fs::metadata(dir.join("build/consumer.txt"))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let timestamp = modified();
+    build();
+    assert_eq!(modified(), timestamp);
+    write(dir, "template/input.txt.j2", "{# new comment #}{{ text }}");
+    build();
+    assert_eq!(modified(), timestamp);
+    write(dir, ".env.local", "text=updated\n");
+    build();
+    assert_eq!(text(dir, "build/consumer.txt"), "updated");
+    fs::remove_file(dir.join(".env.local")).unwrap();
+    build();
+    assert_eq!(text(dir, "build/consumer.txt"), "one");
+}
+
+#[test]
+fn git_hook_renders_without_staging() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    write(dir, "raplace.toml", "[value]\nname='base'\n");
+    write(dir, "template/file.j2", "{{ name }}");
+    write(dir, ".env", "name=repository");
+    write(dir, ".env.local", "name=local");
+    write(dir, ".gitignore", "/build/\n/file\n/.env.local\n");
+    let git = |args: &[&str]| success(run(dir, "git", args));
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Raplace test"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "core.hooksPath", ".hooks"]);
+    let install = || success(run(dir, BIN, &["hook", "--install"]));
+    install();
+    install();
+    git(&[
+        "add",
+        ".gitignore",
+        ".env",
+        "raplace.toml",
+        "template/file.j2",
+    ]);
+    git(&["commit", "-qm", "fixture"]);
+    assert_eq!(text(dir, "file"), "local");
+    assert!(!git(&["ls-files"]).lines().any(|line| line == "file"));
+    write(dir, ".env.local", "name=changed");
+    git(&["checkout", "-q", "--detach", "HEAD"]);
+    assert_eq!(text(dir, "file"), "changed");
+    write(dir, ".hooks/pre-commit", "#!/bin/sh\nexit 0\n");
+    assert!(!run(dir, BIN, &["hook", "--install"]).status.success());
+    assert_eq!(text(dir, ".hooks/pre-commit"), "#!/bin/sh\nexit 0\n");
+}
