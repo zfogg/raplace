@@ -1,6 +1,7 @@
 mod cache;
 mod config;
 mod escape;
+mod hook;
 mod render;
 
 use anyhow::Result;
@@ -35,6 +36,16 @@ struct Cli {
 enum Command {
     /// Render new or stale files
     Render,
+    /// Print the embedded CMake module or export it to a file
+    Cmake {
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Print a Git hook or install hooks in the repository
+    Hook {
+        #[arg(long)]
+        install: bool,
+    },
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -45,6 +56,16 @@ fn run(cli: Cli) -> Result<()> {
     }
     match cli.command {
         Command::Render => render::run(&cli),
+        Command::Cmake { file } => {
+            let module = include_str!("../cmake/Raplace.cmake");
+            if let Some(file) = file {
+                render::publish(&file, module.as_bytes())?;
+            } else {
+                print!("{module}");
+            }
+            Ok(())
+        }
+        Command::Hook { install } => hook::run(&cli, install),
     }
 }
 
