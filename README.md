@@ -12,6 +12,88 @@ The [configuration file reference](docs/config-file-reference.md) covers every T
 
 The [template language reference](docs/template-language-reference.md) covers MiniJinja syntax, Raplace's custom filters, and how the three encoding modes affect templates.
 
+## Command-line quick reference
+
+| Command | What it does |
+| --- | --- |
+| `raplace render` | Generate new or stale files. Raplace can find the project config from a subdirectory. |
+| `raplace --create-config [FILE]` | Print a starter config to stdout, or write it to `FILE` and ask before overwriting. A relative file path starts at `--root`, which defaults to your current directory. |
+| `raplace cmake [--file FILE]` | Print the embedded CMake module to stdout, or write it to `FILE`. |
+| `raplace hook [--install]` | Print the Git hook script, or install hooks for commits, checkouts, merges, and rewrites. If you already have a hook, add the printed render command to it yourself. |
+| `raplace help [COMMAND]` | Show command help. `-h` and `--help` also work. |
+| `raplace --version` | Print the Raplace version. Short form `-V`. |
+
+| Render option | When to use it |
+| --- | --- |
+| `--root DIR` | Start project discovery in another directory. Defaults to the working directory. |
+| `--config-file FILE` | Select a TOML config explicitly. `--config` is an alias. |
+| `--config-dir DIR` | Load the TOML files in a config directory. Can be combined with `--config-file`. |
+| `--no-project` | Skip project discovery and use only user and system config. At least one template value must come from those files. Leave out `--config-file` and `--config-dir` in this mode. |
+| `--env FILE` | Add a dotenv override after the configured files. Repeat it to add more layers. |
+| `--output DIR` | Write generated files under this directory. Relative paths start at the project root, which is also the default output directory. |
+| `--cache DIR` | Keep the template archive, indexes, and cached command output here. Relative paths start at the project root. The default is `build/raplace`. Use a separate cache for each output directory. |
+| `--encoding utf8` | Render UTF-8 source and output. This is the default. |
+| `--encoding ascii` | Reject non-ASCII bytes in sources and generated files. |
+| `--encoding binary` | Render raw bytes and binary imports, including NULs. |
+| `--jobs N` | Set the worker count for this run. Otherwise Raplace reads `RAPLACE_TEMPLATING_JOBS` or uses the available logical CPUs. |
+
+When you print or install a hook, it carries over your render options. `--root` selects the Git checkout to install into. Pick the examples that match your checkout and config layout.
+
+```sh
+# Print a starter config to see what goes into it.
+raplace --create-config
+
+# Write the starter to a file. Raplace asks before overwriting it.
+raplace --create-config raplace.toml
+
+# Generate the files configured by this project.
+raplace render
+
+# Start from another checkout without changing directories.
+raplace render --root ../ascii-chat
+
+# Read settings.toml first, then the fragments in config/preview/.
+raplace render --config-file settings.toml --config-dir config/preview
+
+# Apply preview settings after the normal dotenv layers.
+raplace render --env .env.preview --env .env.machine
+
+# Keep generated files and the cache together for a debug build.
+raplace render --output build-debug/generated --cache build-debug/raplace
+
+# Use four workers and require ASCII output in a separate build.
+raplace render --jobs 4 --encoding ascii --output build-ascii/generated --cache build-ascii/raplace
+
+# Set the default worker count for all Raplace runs from this shell.
+export RAPLACE_TEMPLATING_JOBS=4
+
+# Assemble binary output in its own build directory.
+raplace render --encoding binary --output build-binary/generated --cache build-binary/raplace
+
+# Render a scratch directory using only user and system config.
+raplace render --no-project --root ./scratch
+
+# Inspect the CMake module on stdout.
+raplace cmake
+
+# Export the CMake module into the project.
+raplace cmake --file cmake/Raplace.cmake
+
+# Inspect the hook script before installing it.
+raplace hook
+
+# Install the hooks with the debug build's output and cache paths.
+raplace hook --install --output build-debug/generated --cache build-debug/raplace
+
+# Look up the render flags.
+raplace help render
+
+# Check the installed version.
+raplace --version
+```
+
+If your repos share Bash scripts, put `shell = "bash"` at the top of your user config, such as `~/.config/raplace/config.toml`. That way each machine can find its own Bash without committing a machine-specific path to the repo. On Windows you can use the full path to Git Bash in your user config if it lives outside PATH. Projects can still set a default shell, and a `shell` on an individual command always takes precedence. [Shell settings and precedence](docs/config-file-reference.md#shell)
+
 ## Try it with two palettes
 
 ```sh
