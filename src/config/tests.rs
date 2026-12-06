@@ -2,14 +2,16 @@ use super::*;
 use serde_json::json;
 use std::io::Cursor;
 fn load(root: &Path, file: Option<&Path>, dir: Option<&Path>) -> Result<Config> {
-    Config::load(
+    let paths = layout::paths_with_locations(
         root,
         file,
         dir,
         None,
-        &mut Cursor::new(b"y\n"),
-        &mut Vec::new(),
-    )
+        &layout::Locations::default(),
+        false,
+        |_, _| Ok(true),
+    )?;
+    Config::read(&paths)
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -26,9 +28,15 @@ fn fixtures_pin_config_order_and_main_precedence() -> Result<()> {
         ("fragments", &["z.toml", "a.toml"], "a"),
     ] {
         let root = fixture(scenario);
-        let paths = layout::paths(&root, None, None, None, |_, _| {
-            panic!("unexpected migration")
-        })?;
+        let paths = layout::paths_with_locations(
+            &root,
+            None,
+            None,
+            None,
+            &layout::Locations::default(),
+            false,
+            |_, _| panic!("unexpected migration"),
+        )?;
         let filenames: Vec<_> = paths
             .iter()
             .map(|path| path.file_name().unwrap().to_str().unwrap())
@@ -44,36 +52,134 @@ fn fixtures_pin_config_order_and_main_precedence() -> Result<()> {
 }
 
 #[test]
-fn home_fixture_is_the_fallback_and_can_be_selected_explicitly() -> Result<()> {
+fn home_fixture_loads_after_the_project_and_can_be_selected_explicitly() -> Result<()> {
     let empty = tempfile::tempdir()?;
     let home = fixture("home");
+    let locations = layout::Locations::default();
     for file in [None, Some(Path::new("~/.config/raplace/config.toml"))] {
-        let config = Config::load(
+        let paths = layout::paths_with_locations(
             empty.path(),
             file,
             None,
             Some(&home),
-            &mut Cursor::new(b""),
-            &mut Vec::new(),
+            &locations,
+            file.is_none(),
+            |_, _| Ok(false),
         )?;
+        assert_eq!(paths.len(), 1);
+        let config = Config::read(&paths)?;
         assert_eq!(
             config.context(empty.path(), &[], None)?.text["choice"],
             "home"
         );
     }
-    let local = Config::load(
+    let paths = layout::paths_with_locations(
         &fixture("root"),
         None,
         None,
         Some(&home),
-        &mut Cursor::new(b""),
-        &mut Vec::new(),
+        &locations,
+        false,
+        |_, _| Ok(false),
     )?;
+    let local = Config::read(&paths)?;
     assert_eq!(
         local.context(empty.path(), &[], None)?.text["choice"],
-        "root"
+        "home"
     );
     Ok(())
+}
+
+fn platform_layers(variables: &[(&str, &str)], user: &[&str], system: &[&str]) -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let project = root.join("project");
+    let home = root.join("home");
+    let env = |name: &str| {
+        variables
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| root.join(value).into_os_string())
+    };
+    let locations = layout::Locations::platform(Some(&home), env, &root);
+    let mut expected: Vec<_> = [
+        "project/raplace.toml",
+        "home/.config/raplace/config.toml",
+        "home/.raplace/config.toml",
+        "home/.raplace/fragment.toml",
+    ]
+    .into_iter()
+    .map(|relative| root.join(relative))
+    .collect();
+    for relative in user.iter().chain(system) {
+        let main = root.join(relative);
+        expected.push(main.clone());
+        expected.push(main.with_file_name("config.d").join("fragment.toml"));
+    }
+    for (index, file) in expected.iter().enumerate() {
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(
+            file,
+            format!("[value]\nlayer_{index} = true\nlatest = {index}\n"),
+        )?;
+    }
+    for explicit in [None, Some(Path::new("raplace.toml"))] {
+        let paths = layout::paths_with_locations(
+            &project,
+            explicit,
+            None,
+            Some(&home),
+            &locations,
+            false,
+            |_, _| Ok(false),
+        )?;
+        assert_eq!(paths, expected);
+        let values = Config::read(&paths)?
+            .context(&project, &[], Some(&home))?
+            .text;
+        assert_eq!(values["latest"], expected.len() - 1);
+        assert!((0..expected.len()).all(|index| values[&format!("layer_{index}")] == true));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_layers_project_roaming_user_and_program_data() -> Result<()> {
+    platform_layers(
+        &[("APPDATA", "roaming"), ("PROGRAMDATA", "program-data")],
+        &["roaming/raplace/config.toml"],
+        &["program-data/raplace/config.toml"],
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_layers_project_user_library_and_system_library() -> Result<()> {
+    platform_layers(
+        &[],
+        &["home/Library/Application Support/raplace/config.toml"],
+        &[
+            "Library/Application Support/raplace/config.toml",
+            "etc/raplace/config.toml",
+            "usr/local/etc/raplace/config.toml",
+        ],
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_layers_project_user_and_system_directories() -> Result<()> {
+    platform_layers(
+        &[("XDG_CONFIG_HOME", "xdg-user")],
+        &["xdg-user/raplace/config.toml"],
+        &[
+            "usr/share/raplace/config.toml",
+            "etc/xdg/raplace/config.toml",
+            "etc/raplace/config.toml",
+            "usr/local/etc/raplace/config.toml",
+        ],
+    )
 }
 
 #[test]

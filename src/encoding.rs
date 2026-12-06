@@ -24,22 +24,25 @@ impl Encoding {
     }
 
     pub fn source(self, bytes: &[u8]) -> Result<Cow<'_, str>> {
-        if self == Self::Binary && !bytes.is_ascii() {
-            return Ok(Cow::Owned(
-                bytes
-                    .iter()
-                    .map(|&byte| {
-                        if byte.is_ascii() {
-                            char::from(byte)
-                        } else {
-                            char::from_u32(BYTE_BASE + u32::from(byte)).unwrap()
-                        }
-                    })
-                    .collect(),
-            ));
+        if self == Self::Utf8 {
+            return Ok(Cow::Borrowed(std::str::from_utf8(bytes)?));
         }
-        self.validate(bytes)?;
-        Ok(Cow::Borrowed(std::str::from_utf8(bytes)?))
+        if bytes.is_ascii() {
+            // SAFETY: Every ASCII byte is a complete UTF-8 code point.
+            return Ok(Cow::Borrowed(unsafe {
+                std::str::from_utf8_unchecked(bytes)
+            }));
+        }
+        ensure!(self == Self::Binary, "expected ASCII bytes");
+        let mut lifted = String::with_capacity(bytes.len());
+        lifted.extend(bytes.iter().map(|&byte| {
+            if byte.is_ascii() {
+                char::from(byte)
+            } else {
+                char::from_u32(BYTE_BASE + u32::from(byte)).unwrap()
+            }
+        }));
+        Ok(Cow::Owned(lifted))
     }
 
     fn validate(self, bytes: &[u8]) -> Result<()> {
@@ -55,15 +58,21 @@ impl Encoding {
         if self != Self::Binary || text.is_ascii() {
             return Ok(text.into_bytes());
         }
-        let mut bytes = Vec::with_capacity(text.len());
-        for ch in text.chars() {
-            let scalar = u32::from(ch);
-            if (BYTE_BASE + 0x80..=BYTE_BASE + 0xFF).contains(&scalar) {
-                bytes.push((scalar - BYTE_BASE) as u8);
+        let mut bytes = text.into_bytes();
+        let mut input = 0;
+        let mut output = 0;
+        while input < bytes.len() {
+            // U+E080 through U+E0FF encode as EE 82/83 80..BF in UTF-8.
+            if let Some([0xee, high @ (0x82 | 0x83), low, ..]) = bytes.get(input..) {
+                bytes[output] = ((high & 3) << 6) | (low & 63);
+                input += 3;
             } else {
-                bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                bytes[output] = bytes[input];
+                input += 1;
             }
+            output += 1;
         }
+        bytes.truncate(output);
         Ok(bytes)
     }
 }

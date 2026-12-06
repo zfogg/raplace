@@ -88,14 +88,20 @@ fn check_parent(output: &Path, path: &Path) -> Result<bool> {
     )
 }
 
+enum PriorOutput {
+    Unchecked,
+    Checked(Option<Stamp>),
+}
+
 pub fn run(cli: &Cli) -> Result<()> {
-    let root = cli.root.canonicalize()?;
+    let root = Config::root(cli)?;
     let home = std::env::home_dir();
     let config = Config::load(
         &root,
         cli.config_file.as_deref(),
         cli.config_dir.as_deref(),
         home.as_deref(),
+        cli.no_project,
         &mut std::io::stdin().lock(),
         &mut std::io::stderr().lock(),
     )?;
@@ -108,6 +114,10 @@ pub fn run(cli: &Cli) -> Result<()> {
     let cache = Cache::open(&directory, &root, &output)?;
     let sources = config.discover(&root, &directory, &output)?;
     let context = config.context(&root, &cli.env, home.as_deref())?;
+    ensure!(
+        !cli.no_project || !context.is_empty(),
+        "--no-project needs at least one template variable from configuration or dotenv values"
+    );
     let digest = context.digest(cli.encoding)?;
     let mut index = cache.refresh(&root, &output, sources)?;
     let stale: Result<Vec<_>> = index
@@ -121,24 +131,24 @@ pub fn run(cli: &Cli) -> Result<()> {
                     .get(source)
                     .is_none_or(|old| old.input != entry.input || old.target != entry.target)
             {
-                return Some(Ok((source, entry)));
+                return Some(Ok((source, entry, PriorOutput::Unchecked)));
             }
             match Stamp::read(&output.join(&entry.target)) {
                 Ok(Some(stamp)) if entry.output.as_ref() == Some(&stamp) => None,
-                Ok(_) => Some(Ok((source, entry))),
+                Ok(stamp) => Some(Ok((source, entry, PriorOutput::Checked(stamp)))),
                 Err(error) => Some(Err(error)),
             }
         })
         .collect();
     let mut stale = stale?;
-    stale.sort_unstable_by_key(|(_, entry)| entry.offset);
+    stale.sort_unstable_by_key(|(_, entry, _)| entry.offset);
     let mut pending = Vec::with_capacity(stale.len());
     if !stale.is_empty() {
         let mut archive = BufReader::with_capacity(128 * 1024, cache.archive(&index)?);
         let mut offset = 0;
-        for (source, entry) in stale {
+        for (source, entry, prior) in stale {
             let bytes = cache::read_next(&mut archive, &mut offset, entry)?;
-            pending.push((source, entry, bytes));
+            pending.push((source, entry, bytes, prior));
         }
     }
     let targets: BTreeSet<_> = index.entries.values().map(|entry| &entry.target).collect();
@@ -172,10 +182,13 @@ pub fn run(cli: &Cli) -> Result<()> {
     );
     let rendered: Vec<Result<_>> = pending
         .into_par_iter()
-        .map(|(source, entry, bytes)| {
+        .map(|(source, entry, bytes, prior)| {
             let path = output.join(&entry.target);
             let parent_exists = check_parent(&output, &path)?;
-            let stamp = Stamp::read(&path)?;
+            let stamp = match prior {
+                PriorOutput::Unchecked => Stamp::read(&path)?,
+                PriorOutput::Checked(stamp) => stamp,
+            };
             let template = cli
                 .encoding
                 .source(&bytes)

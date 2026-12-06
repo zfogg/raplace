@@ -184,14 +184,31 @@ fn decode_base64(mut bytes: Vec<u8>, key: &str) -> Result<Vec<u8>> {
 
 pub struct Values {
     text: Map<String, Value>,
+    structured: BTreeMap<String, Data>,
     binary: BTreeMap<String, Vec<u8>>,
 }
 
+struct Data {
+    value: minijinja::Value,
+    digest: blake3::Hash,
+    has_nonascii_text: bool,
+}
+
 impl Values {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.structured.is_empty() && self.binary.is_empty()
+    }
+
     pub fn digest(&self, encoding: Encoding) -> Result<String> {
         let mut hash = blake3::Hasher::new();
         hash.update(encoding.name().as_bytes());
         hash.update(&serde_json::to_vec(&self.text)?);
+        hash.update(&(self.structured.len() as u64).to_le_bytes());
+        for (key, data) in &self.structured {
+            hash.update(&(key.len() as u64).to_le_bytes());
+            hash.update(key.as_bytes());
+            hash.update(data.digest.as_bytes());
+        }
         for (key, bytes) in &self.binary {
             hash.update(&(key.len() as u64).to_le_bytes());
             hash.update(key.as_bytes());
@@ -202,42 +219,74 @@ impl Values {
     }
 
     pub fn template_values(self, encoding: Encoding) -> Result<minijinja::Value> {
+        use minijinja::{Value as Template, value::ValueKind};
         if encoding != Encoding::Binary {
             ensure!(
                 self.binary.is_empty(),
                 "binary imports require --encoding=binary"
             );
-            return Ok(minijinja::Value::from_serialize(self.text));
         }
 
-        fn lift(text: &str) -> String {
-            Encoding::Binary
-                .source(text.as_bytes())
-                .unwrap()
-                .into_owned()
-        }
-
-        fn value(input: Value) -> minijinja::Value {
-            match input {
-                Value::String(text) => minijinja::Value::from(lift(&text)),
-                Value::Array(items) => items.into_iter().map(value).collect(),
-                Value::Object(map) => map
-                    .into_iter()
-                    .map(|(key, item)| (lift(&key), value(item)))
-                    .collect(),
-                scalar => minijinja::Value::from_serialize(scalar),
+        fn text(input: String, encoding: Encoding) -> String {
+            if encoding == Encoding::Binary && !input.is_ascii() {
+                encoding.source(input.as_bytes()).unwrap().into_owned()
+            } else {
+                input
             }
         }
 
-        let text = self
+        fn value(input: Value, encoding: Encoding) -> minijinja::Value {
+            use minijinja::Value as Template;
+            match input {
+                Value::Null => Template::from(()),
+                Value::Bool(boolean) => Template::from(boolean),
+                Value::String(string) => Template::from(text(string, encoding)),
+                Value::Array(items) => items
+                    .into_iter()
+                    .map(|item| value(item, encoding))
+                    .collect(),
+                Value::Object(map) => map
+                    .into_iter()
+                    .map(|(key, item)| (text(key, encoding), value(item, encoding)))
+                    .collect(),
+                Value::Number(number) => Template::from_serialize(number),
+            }
+        }
+
+        fn lift(value: Template) -> Result<Template> {
+            Ok(match value.kind() {
+                ValueKind::String => {
+                    Template::from(text(value.as_str().unwrap().to_owned(), Encoding::Binary))
+                }
+                ValueKind::Map => value
+                    .try_iter()?
+                    .map(|key| {
+                        let item = value.get_item(&key)?;
+                        Ok((lift(key)?, lift(item)?))
+                    })
+                    .collect::<Result<Template>>()?,
+                ValueKind::Seq => value.try_iter()?.map(lift).collect::<Result<Template>>()?,
+                _ => value,
+            })
+        }
+
+        let textual = self
             .text
             .into_iter()
-            .map(|(key, item)| (lift(&key), value(item)));
+            .map(|(key, item)| (text(key, encoding), value(item, encoding)));
         let binary = self.binary.into_iter().map(|(key, bytes)| {
             let bytes = Encoding::Binary.source(&bytes).unwrap().into_owned();
-            (lift(&key), minijinja::Value::from(bytes))
+            (text(key, encoding), minijinja::Value::from(bytes))
         });
-        Ok(text.chain(binary).collect())
+        let structured = self.structured.into_iter().map(|(key, data)| {
+            let value = if encoding == Encoding::Binary && data.has_nonascii_text {
+                lift(data.value)?
+            } else {
+                data.value
+            };
+            Ok((text(key, encoding), value))
+        });
+        textual.chain(binary).map(Ok).chain(structured).collect()
     }
 }
 
@@ -278,15 +327,37 @@ pub fn text(path: &Path) -> Result<String> {
 }
 
 impl Config {
+    pub fn root(cli: &crate::Cli) -> Result<PathBuf> {
+        let start = cli.root.canonicalize()?;
+        ensure!(
+            start.is_dir(),
+            "project starting path must be a directory: {}",
+            start.display()
+        );
+        if cli.no_project {
+            return Ok(start);
+        }
+        if let Some(root) = layout::project_root(&start)? {
+            return Ok(root);
+        }
+        ensure!(
+            cli.config_file.is_some() || cli.config_dir.is_some(),
+            "no project config found from {} to the filesystem root; use --no-project to load only user and system config",
+            start.display()
+        );
+        Ok(start)
+    }
+
     pub fn load(
         root: &Path,
         file: Option<&Path>,
         dir: Option<&Path>,
         home: Option<&Path>,
+        no_project: bool,
         input: &mut impl BufRead,
         prompt: &mut impl Write,
     ) -> Result<Self> {
-        let paths = layout::paths(root, file, dir, home, |from, to| {
+        let paths = layout::paths(root, file, dir, home, no_project, |from, to| {
             writeln!(prompt, "Expected the main config at {}.", to.display())?;
             confirm(
                 input,
@@ -294,9 +365,13 @@ impl Config {
                 format_args!("Move {} to {}?", from.display(), to.display()),
             )
         })?;
+        Self::read(&paths)
+    }
+
+    fn read(paths: &[PathBuf]) -> Result<Self> {
         let mut merged = toml::Table::new();
         for path in paths {
-            let source = text(&path)?;
+            let source = text(path)?;
             let table: toml::Table =
                 toml::from_str(&source).with_context(|| format!("parsing {}", path.display()))?;
             Config::deserialize(toml::Value::Table(table.clone()))
@@ -308,21 +383,35 @@ impl Config {
 
     pub fn context(self, root: &Path, overlay: &[PathBuf], home: Option<&Path>) -> Result<Values> {
         let mut values = self.value;
+        let mut structured = BTreeMap::new();
         let mut binary = BTreeMap::new();
         for (key, path) in self.data {
             relative(&path)?;
             let path = root.join(path);
             let data = text(&path)?;
-            let value = if path.extension().is_some_and(|ext| ext == "toml") {
+            let is_toml = path.extension().is_some_and(|ext| ext == "toml");
+            let value = if is_toml {
                 toml::from_str(&data).with_context(|| format!("parsing {}", path.display()))?
             } else {
                 serde_json::from_str(&data)
                     .with_context(|| format!("parsing {}", path.display()))?
             };
-            values.insert(key, value);
+            let digest = blake3::hash(data.as_bytes());
+            let has_nonascii_text =
+                !data.is_ascii() || data.contains("\\u") || (is_toml && data.contains("\\U"));
+            values.remove(&key);
+            structured.insert(
+                key,
+                Data {
+                    value,
+                    digest,
+                    has_nonascii_text,
+                },
+            );
         }
         for (key, import) in self.import {
             let (encoding, bytes) = import.read(root, home, &key)?;
+            structured.remove(&key);
             match encoding {
                 Encoding::Binary => {
                     values.remove(&key);
@@ -353,11 +442,13 @@ impl Config {
                 let (key, value) = pair
                     .map_err(|_| anyhow::anyhow!("invalid dotenv syntax in {}", path.display()))?;
                 binary.remove(&key);
+                structured.remove(&key);
                 values.insert(key, Value::String(value));
             }
         }
         Ok(Values {
             text: values,
+            structured,
             binary,
         })
     }

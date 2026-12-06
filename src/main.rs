@@ -15,7 +15,7 @@ use std::{path::PathBuf, process::ExitCode};
 #[derive(Parser)]
 #[command(version, about, arg_required_else_help = true)]
 struct Cli {
-    /// Project directory containing the default config and value files
+    /// Starting directory for project discovery (defaults to the working directory)
     #[arg(long, global = true, default_value = ".")]
     root: PathBuf,
     /// Read a TOML configuration file (relative to the project root unless absolute)
@@ -24,6 +24,9 @@ struct Cli {
     /// Read TOML configuration fragments in Raplace's deterministic hash order
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
+    /// Use only user and system configuration, without discovering a project
+    #[arg(long, global = true, conflicts_with_all = ["config_file", "config_dir"])]
+    no_project: bool,
     /// Print a starter config or write it to FILE
     #[arg(long, value_name = "FILE", num_args = 0..=1)]
     create_config: Option<Option<PathBuf>>,

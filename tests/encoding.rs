@@ -288,7 +288,10 @@ inline = {{ base64 = "{}" }}
     ]
     .concat();
     fs::write(project.join("template/key.bin.j2"), template).unwrap();
-    for config in [&[][..], &["--config-file", "~/.raplace/config.toml"]] {
+    for config in [
+        &["--no-project"][..],
+        &["--config-file", "~/.raplace/config.toml"],
+    ] {
         success(
             raplace(&project)
                 .env("USERPROFILE", &home)

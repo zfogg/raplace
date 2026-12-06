@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use std::{
     collections::BTreeSet,
+    ffi::OsString,
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
@@ -10,14 +11,94 @@ const LEGACY: &str = "raplace.toml";
 const DIRECTORY: &str = ".raplace";
 const MAIN: &str = "config.toml";
 
+#[derive(Default)]
+pub(super) struct Locations {
+    user: Vec<PathBuf>,
+    system: Vec<PathBuf>,
+}
+
+impl Locations {
+    pub(super) fn platform(
+        home: Option<&Path>,
+        variable: impl Fn(&str) -> Option<OsString>,
+        system_root: &Path,
+    ) -> Self {
+        let mut paths = Self::default();
+        let absolute = |name| {
+            variable(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let config = |directory: PathBuf| directory.join("raplace/config.toml");
+        match std::env::consts::OS {
+            "windows" => {
+                paths.user.extend(absolute("APPDATA").map(config));
+                paths.system.extend(absolute("PROGRAMDATA").map(config));
+            }
+            "macos" => {
+                paths
+                    .user
+                    .extend(home.map(|home| config(home.join("Library/Application Support"))));
+                paths
+                    .system
+                    .push(config(system_root.join("Library/Application Support")));
+                paths.system.push(config(system_root.join("etc")));
+                paths.system.push(config(system_root.join("usr/local/etc")));
+            }
+            _ => {
+                paths.user.extend(absolute("XDG_CONFIG_HOME").map(config));
+                paths.system.push(config(system_root.join("usr/share")));
+                if let Some(directories) =
+                    variable("XDG_CONFIG_DIRS").filter(|dirs| !dirs.is_empty())
+                {
+                    // XDG gives the highest priority first. Raplace merges from low to high.
+                    let directories: Vec<_> = std::env::split_paths(&directories)
+                        .filter(|path| path.is_absolute())
+                        .collect();
+                    paths
+                        .system
+                        .extend(directories.into_iter().rev().map(config));
+                } else {
+                    paths.system.push(config(system_root.join("etc/xdg")));
+                }
+                paths.system.push(config(system_root.join("etc")));
+                paths.system.push(config(system_root.join("usr/local/etc")));
+            }
+        }
+        paths
+    }
+}
+
+pub(super) fn project_root(start: &Path) -> Result<Option<PathBuf>> {
+    for directory in start.ancestors() {
+        if present(&directory.join(LEGACY))? || present(&directory.join(DIRECTORY))? {
+            return Ok(Some(directory.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn paths(
     root: &Path,
     file: Option<&Path>,
     dir: Option<&Path>,
     home: Option<&Path>,
+    no_project: bool,
+    confirm: impl FnMut(&Path, &Path) -> Result<bool>,
+) -> Result<Vec<PathBuf>> {
+    let locations = Locations::platform(home, |name| std::env::var_os(name), Path::new("/"));
+    paths_with_locations(root, file, dir, home, &locations, no_project, confirm)
+}
+
+pub(super) fn paths_with_locations(
+    root: &Path,
+    file: Option<&Path>,
+    dir: Option<&Path>,
+    home: Option<&Path>,
+    locations: &Locations,
+    no_project: bool,
     mut confirm: impl FnMut(&Path, &Path) -> Result<bool>,
 ) -> Result<Vec<PathBuf>> {
-    let implicit = file.is_none() && dir.is_none();
     let file = file.map(|path| resolve(root, home, path)).transpose()?;
     let dir = dir
         .map(|path| {
@@ -72,12 +153,12 @@ pub(super) fn paths(
                 projects.push(project);
             }
         }
-    } else if file.is_none() {
+    } else if file.is_none() && !no_project {
         projects.push(root.to_owned());
     }
 
     for project in projects {
-        result.extend(project_paths(&project, &mut confirm)?);
+        result.extend(project_paths(&project, false, &mut confirm)?);
     }
     if let (Some(expected), Some(file)) = (expected, &file)
         && !expected.iter().any(|path| result.contains(path))
@@ -91,26 +172,45 @@ pub(super) fn paths(
         }
         result.extend(paths);
     }
-    if result.is_empty()
-        && implicit
-        && let Some(path) = home.map(|home| home.join(".config/raplace/config.toml"))
-        && present(&path)?
-    {
-        result.push(path);
+    if let Some(home) = home {
+        let file = home.join(".config/raplace/config.toml");
+        result.extend(external_group(&file)?);
+        if present(&home.join(DIRECTORY))? {
+            result.extend(project_paths(home, true, &mut confirm)?);
+        }
     }
-    if result.is_empty()
-        && implicit
-        && let Some(home) = home
-        && present(&home.join(DIRECTORY))?
-    {
-        result.extend(project_paths(home, &mut confirm)?);
+    for path in locations.user.iter().chain(&locations.system) {
+        result.extend(external_group(path)?);
     }
     if result.is_empty() {
+        if no_project {
+            bail!("--no-project requires at least one user or system configuration file");
+        }
         bail!("no Raplace configuration found for {}", root.display());
     }
     let mut seen = BTreeSet::new();
-    result.retain(|path| seen.insert(path.clone()));
-    Ok(result)
+    let mut unique = Vec::new();
+    for path in result {
+        let canonical = path
+            .canonicalize()
+            .with_context(|| format!("opening config file {}", path.display()))?;
+        if seen.insert(canonical) {
+            unique.push(path);
+        }
+    }
+    Ok(unique)
+}
+
+fn external_group(main: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    if present(main)? {
+        files.push(main.to_owned());
+    }
+    let dir = main.with_file_name("config.d");
+    if present(&dir)? {
+        files.extend(fragments(&dir, false)?);
+    }
+    Ok(files)
 }
 
 fn resolve(root: &Path, home: Option<&Path>, path: &Path) -> Result<PathBuf> {
@@ -136,11 +236,12 @@ fn present(path: &Path) -> Result<bool> {
 
 fn project_paths(
     project: &Path,
+    user_level: bool,
     confirm: &mut impl FnMut(&Path, &Path) -> Result<bool>,
 ) -> Result<Vec<PathBuf>> {
     let legacy = project.join(LEGACY);
     let dir = project.join(DIRECTORY);
-    let old = present(&legacy)?;
+    let old = !user_level && present(&legacy)?;
     if !present(&dir)? {
         return Ok(if old { vec![legacy] } else { Vec::new() });
     }
@@ -169,7 +270,11 @@ fn project_paths(
     }
     let mut result = if has_main { vec![main] } else { Vec::new() };
     result.extend(fragments(&dir, true)?);
-    if result.is_empty() {
+    let fragments_dir = dir.join("config.d");
+    if present(&fragments_dir)? {
+        result.extend(fragments(&fragments_dir, false)?);
+    }
+    if result.is_empty() && !user_level {
         bail!("no TOML files in config directory {}", dir.display());
     }
     Ok(result)

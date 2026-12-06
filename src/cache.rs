@@ -79,9 +79,10 @@ impl<'a> Cache<'a> {
             .truncate(false)
             .open(dir.join("lock"))?;
         lock.lock()?;
-        let index = match File::open(dir.join("index.json")) {
-            Ok(file) => serde_json::from_reader::<_, Index>(std::io::BufReader::new(file))
-                .context("reading Raplace cache index")?,
+        let index = match fs::read(dir.join("index.json")) {
+            Ok(bytes) => {
+                serde_json::from_slice::<Index>(&bytes).context("reading Raplace cache index")?
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Index::default(),
             Err(error) => return Err(error.into()),
         };

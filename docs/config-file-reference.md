@@ -24,12 +24,29 @@ Put top-level assignments such as `env` and `template = []` before any table hea
 
 ## Config discovery
 
-The project root is the working directory unless you pass `--root`. With neither `--config-file` nor `--config-dir`, Raplace searches there first.
+Raplace starts at the working directory, or at `--root` if provided, and walks upward. The nearest directory containing `raplace.toml` or `.raplace/` becomes the project root. Relative source, config, data, output, and cache paths resolve from that directory. With neither project marker nor an explicit project config selector, reaching the filesystem root is an error.
 
 - With no `.raplace/` directory, the project file is `raplace.toml`.
 - In `.raplace/`, `config.toml` is optional and loads first. Fragments can stand alone. An empty `.raplace/` is an error.
 - A lone legacy `raplace.toml` next to or inside `.raplace/` triggers a prompt to move it to `.raplace/config.toml`. Answer `y` or `yes` to move it and continue. Blank input, a negative answer, or closed stdin stops the render. If two main candidates exist, move or remove one.
-- With no project config, Raplace checks `~/.config/raplace/config.toml` as a single file, then `~/.raplace/` as a managed directory.
+
+### User and system layers
+
+Raplace looks for these layers after the project even when you select the project files explicitly. Within a layer, it loads `config.toml` first, then the regular lowercase `*.toml` files directly in the neighboring `config.d/`, in the same keyed-hash order as project fragments. `config.d/` can stand alone. Missing optional files are skipped. A managed `.raplace/` directory also loads its `config.d/` after its top-level fragments.
+
+1. `~/.config/raplace/config.toml` as a single file, then `~/.raplace/` as a managed directory.
+2. The platform-specific user file, if present.
+3. The system files for the platform, in the order below. Later files override earlier files.
+
+| Platform | Platform-specific user file | System files in load order |
+| --- | --- | --- |
+| Linux | `$XDG_CONFIG_HOME/raplace/config.toml` | `/usr/share/raplace/config.toml`, then `raplace/config.toml` in each `$XDG_CONFIG_DIRS` directory in reverse precedence order (defaults to `/etc/xdg`), then `/etc/raplace/config.toml`, then `/usr/local/etc/raplace/config.toml` |
+| macOS | `~/Library/Application Support/raplace/config.toml` | `/Library/Application Support/raplace/config.toml`, then `/etc/raplace/config.toml`, then `/usr/local/etc/raplace/config.toml` |
+| Windows | `%APPDATA%/raplace/config.toml` | `%PROGRAMDATA%/raplace/config.toml` |
+
+Raplace looks for absolute paths in the platform variables. Each physical config file is read once. Paths inside these files follow the same project-root and home-relative rules as paths in project configs.
+
+Use `raplace render --no-project` outside a project to skip the ancestor search and all project configs. Raplace requires at least one user or system config file and at least one value in the resulting template context. In this mode, relative paths resolve from the working directory or from `--root`. `--no-project` conflicts with `--config-file` and `--config-dir`.
 
 `--config-file` (alias `--config`) selects a file. Selecting `raplace.toml` or a main candidate inside `.raplace/` uses the managed discovery and migration rules there. An ordinary file such as `settings.toml` loads by itself. `--config-dir` selects a directory. A directory named `.raplace` uses the managed rules. An ordinary directory loads its direct TOML files as fragments with no special main filename. With both flags, the file or its managed group loads before the directory or its group. The same path is loaded once.
 
