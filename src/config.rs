@@ -1,5 +1,5 @@
 use crate::{
-    command::{self, Spec},
+    command::{self, Shell, Spec},
     encoding::Encoding,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -98,7 +98,7 @@ fn merge(base: &mut toml::Table, overlay: toml::Table, root: bool) {
             {
                 old.extend(new)
             }
-            (Some(Table(old)), Table(new)) => merge(old, new, false),
+            (Some(Table(old)), Table(new)) if !root || key != "shell" => merge(old, new, false),
             (Some(Array(old)), Array(new)) if root && key == "template" => old.extend(new),
             (_, value) => {
                 base.insert(key, value);
@@ -122,6 +122,7 @@ pub struct Config {
     data: BTreeMap<String, PathBuf>,
     #[serde(default)]
     command: BTreeMap<String, Spec>,
+    shell: Option<Shell>,
     #[serde(skip)]
     command_origins: BTreeMap<String, PathBuf>,
 }
@@ -459,7 +460,13 @@ impl Config {
                 }
             }
         }
-        for (key, value) in command::resolve(self.command, &self.command_origins, root, cache)? {
+        for (key, value) in command::resolve(
+            self.command,
+            &self.command_origins,
+            self.shell.as_ref(),
+            root,
+            cache,
+        )? {
             structured.remove(&key);
             binary.remove(&key);
             values.insert(key, Value::String(value));

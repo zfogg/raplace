@@ -12,19 +12,23 @@ fn write(root: &Path, path: &str, contents: &str) {
 }
 
 fn render(root: &Path, extra: &[&str]) -> Output {
+    cli(root).args(extra).output().unwrap()
+}
+
+fn cli(root: &Path) -> Command {
     let isolated = root.join("isolated-home");
-    Command::new(env!("CARGO_BIN_EXE_raplace"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_raplace"));
+    command
         .current_dir(root)
+        .env_remove("SHELL")
         .env("HOME", &isolated)
         .env("USERPROFILE", &isolated)
         .env("APPDATA", &isolated)
         .env("PROGRAMDATA", &isolated)
         .env("XDG_CONFIG_HOME", &isolated)
         .env("XDG_CONFIG_DIRS", &isolated)
-        .args(["render", "--jobs", "2"])
-        .args(extra)
-        .output()
-        .unwrap()
+        .args(["render", "--jobs", "2"]);
+    command
 }
 
 fn success(output: Output) {
@@ -352,5 +356,130 @@ version = { run = ["git", "describe", "--tags", "--long", "--dirty", "--always",
     assert_eq!(
         fs::read_to_string(root.join("version")).unwrap(),
         format!("{version}-dirty")
+    );
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn layered_shells_replace_defaults_but_per_command_shell_wins() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (project_script, override_shell, override_script) = if cfg!(windows) {
+        (
+            "echo system",
+            "powershell.exe",
+            "Write-Output 'local override'",
+        )
+    } else {
+        ("echo system", "./override-shell", "echo override body")
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        write(
+            root,
+            "override-shell",
+            "#!/bin/sh\nprintf 'local override:'\nexec /bin/sh \"$@\"\n",
+        );
+        fs::set_permissions(
+            root.join("override-shell"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    write(root, "template/result.j2", "{{ version }}|{{ special }}");
+    write(
+        root,
+        "raplace.toml",
+        &format!(
+            r#"
+shell = {{ program = "no-such-project-shell", args = ["--wrong-project-flags"] }}
+[command]
+version = {{ run = "{project_script}", trim = true }}
+special = {{ run = "{override_script}", shell = "{override_shell}", trim = true }}
+"#
+        ),
+    );
+    let home = root.join("isolated-home");
+    write(
+        &home,
+        ".config/raplace/config.toml",
+        "shell = { program = 'no-such-user-shell', args = ['--wrong-user-flags'] }\n",
+    );
+    let system_shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    write(
+        &home,
+        "raplace/config.toml",
+        &format!("shell = {{ program = '{system_shell}' }}\n"),
+    );
+
+    success(
+        cli(root)
+            .env("SHELL", "no-such-environment-shell")
+            .output()
+            .unwrap(),
+    );
+    let overridden = if cfg!(windows) {
+        "local override"
+    } else {
+        "local override:override body"
+    };
+    assert_eq!(
+        fs::read_to_string(root.join("result")).unwrap(),
+        format!("system|{overridden}")
+    );
+}
+
+#[test]
+fn shell_environment_selects_the_default_and_invalidates_cached_stdout() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(root, "template/result.j2", "{{ result }}");
+    write(
+        root,
+        "raplace.toml",
+        "[command]\nresult = { run = 'echo output', cache = true, trim = true }\n",
+    );
+    #[cfg(unix)]
+    let selected = {
+        use std::os::unix::fs::PermissionsExt;
+        write(
+            root,
+            "alternate shell",
+            "#!/bin/sh\nprintf 'selected:'\nexec /bin/sh \"$@\"\n",
+        );
+        let path = root.join("alternate shell");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    #[cfg(windows)]
+    let selected = std::path::PathBuf::from("powershell.exe");
+
+    success(cli(root).env("SHELL", &selected).output().unwrap());
+    let initial = store(root);
+    #[cfg(unix)]
+    assert_eq!(
+        fs::read_to_string(root.join("result")).unwrap(),
+        "selected:output"
+    );
+    let replacement = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    success(cli(root).env("SHELL", replacement).output().unwrap());
+    assert_ne!(store(root)["result"]["spec"], initial["result"]["spec"]);
+    assert_eq!(fs::read_to_string(root.join("result")).unwrap(), "output");
+}
+
+#[test]
+fn argv_rejects_a_per_command_shell() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "raplace.toml",
+        "[command]\nversion = { run = ['git', '--version'], shell = 'bash' }\n",
+    );
+    let failed = render(root, &[]);
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("shell only applies when run is a string")
     );
 }

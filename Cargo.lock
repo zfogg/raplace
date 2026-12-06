@@ -424,6 +424,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "ignore",
+ "libc",
  "minijinja",
  "rayon",
  "serde",

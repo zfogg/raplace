@@ -5,15 +5,19 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    process::Command,
 };
 
+mod shell;
 mod watch;
+
+pub use shell::Shell;
+use shell::{Environment, Invocation};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     run: Run,
+    shell: Option<Shell>,
     #[serde(default)]
     cache: bool,
     #[serde(default)]
@@ -39,6 +43,7 @@ struct Entry {
 pub fn resolve(
     commands: BTreeMap<String, Spec>,
     origins: &BTreeMap<String, PathBuf>,
+    default_shell: Option<&Shell>,
     root: &Path,
     cache: &Path,
 ) -> Result<BTreeMap<String, String>> {
@@ -55,26 +60,42 @@ pub fn resolve(
         BTreeMap::new()
     };
     let mut changed = false;
+    let environment = Environment::default();
     let values = commands
         .into_iter()
         .map(|(key, spec)| {
             let origin = &origins[&key];
             let mut resolve_one = || -> Result<String> {
+                let shell = match &spec.run {
+                    Run::Shell(_) => {
+                        Some(environment.select(spec.shell.as_ref().or(default_shell))?)
+                    }
+                    Run::Argv(_) => {
+                        ensure!(
+                            spec.shell.is_none(),
+                            "shell only applies when run is a string"
+                        );
+                        None
+                    }
+                };
                 if !spec.cache {
-                    return spec.execute(root);
+                    return spec.execute(root, &environment, shell.as_ref());
                 }
                 let base = origin
                     .parent()
                     .context("configuration path has no parent directory")?;
                 let inputs = watch::snapshot(base, &spec.watch, cache)?;
                 let mut identity = blake3::Hasher::new();
-                identity.update(b"Raplace command cache v1\0");
+                identity.update(b"Raplace command cache v2\0");
                 for path in [root, origin] {
                     let bytes = path.as_os_str().as_encoded_bytes();
                     identity.update(&(bytes.len() as u64).to_le_bytes());
                     identity.update(bytes);
                 }
                 identity.update(&serde_json::to_vec(&spec)?);
+                if let Some(shell) = &shell {
+                    shell.hash(&mut identity)?;
+                }
                 let identity = identity.finalize().to_hex().to_string();
                 if let Some(entry) = store.get(&key)
                     && entry.spec == identity
@@ -82,7 +103,7 @@ pub fn resolve(
                 {
                     return Ok(entry.stdout.clone());
                 }
-                let stdout = spec.execute(root)?;
+                let stdout = spec.execute(root, &environment, shell.as_ref())?;
                 store.insert(
                     key.clone(),
                     Entry {
@@ -106,35 +127,33 @@ pub fn resolve(
 }
 
 impl Spec {
-    fn execute(&self, root: &Path) -> Result<String> {
+    fn execute(
+        &self,
+        root: &Path,
+        environment: &Environment,
+        shell: Option<&Invocation>,
+    ) -> Result<String> {
         let mut command = match &self.run {
             Run::Shell(script) => {
                 ensure!(
                     !script.trim().is_empty(),
                     "run must contain a shell command"
                 );
-                shell(script)
+                shell
+                    .context("no shell selected for run")?
+                    .command(environment, root, script)
             }
             Run::Argv(arguments) => {
                 let (program, args) = arguments
                     .split_first()
                     .context("run must include an executable")?;
                 ensure!(!program.is_empty(), "run executable must not be empty");
-                // Resolve explicit relative executable paths against the same project root as the child.
-                let path = Path::new(program);
-                let mut command = if path.is_relative() && path.components().count() > 1 {
-                    Command::new(root.join(path))
-                } else {
-                    Command::new(program)
-                };
+                let mut command = environment.command(root, Path::new(program));
                 command.args(args);
                 command
             }
         };
-        let output = command
-            .current_dir(root)
-            .output()
-            .context("starting subprocess")?;
+        let output = command.output().context("starting subprocess")?;
         if !output.status.success() {
             let diagnostic = String::from_utf8_lossy(&output.stderr);
             let diagnostic = diagnostic.trim_end();
@@ -150,22 +169,4 @@ impl Spec {
         }
         Ok(text)
     }
-}
-
-#[cfg(not(windows))]
-fn shell(script: &str) -> Command {
-    let mut command = Command::new("sh");
-    command.args(["-c", script]);
-    command
-}
-
-#[cfg(windows)]
-fn shell(script: &str) -> Command {
-    use std::os::windows::process::CommandExt;
-    let mut command = Command::new("cmd.exe");
-    // /s strips the surrounding quotes. Keep the command's internal quoting verbatim.
-    command
-        .args(["/d", "/s", "/c"])
-        .raw_arg(format!("\"{script}\""));
-    command
 }

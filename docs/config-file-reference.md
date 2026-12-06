@@ -1,6 +1,6 @@
 # Configuration file reference
 
-Raplace reads UTF-8 TOML. The six top-level settings are `env`, `template`, `value`, `data`, `import`, and `command`. Each is optional. Unknown top-level keys and unknown fields in template, import, and command entries are errors. Names under `[value]`, `[data]`, `[import]`, and `[command]` become template variables.
+Raplace reads UTF-8 TOML. The seven top-level settings are `env`, `template`, `value`, `data`, `import`, `command`, and `shell`. Each is optional. Unknown top-level keys and unknown fields in template, import, command, and shell tables are errors. Names under `[value]`, `[data]`, `[import]`, and `[command]` become template variables.
 
 ```toml
 # raplace.toml
@@ -226,11 +226,12 @@ Import `encoding` applies to one value. CLI `--encoding=utf8|ascii|binary` appli
 
 ## `[command]`
 
-A map from variable names to subprocess definitions. The child runs from the discovered project root and inherits Raplace's process environment. In `--no-project` mode it runs from the working directory or `--root`. Raplace uses UTF-8 stdout as the variable. A failed command stops the render and reports its exit status and stderr. Your loaded configs determine which commands run with your account's permissions.
+A map from variable names to subprocess definitions. The child runs from the discovered project root and inherits Raplace's process environment, with PATH selected as described below. In `--no-project` mode it runs from the working directory or `--root`. Raplace uses UTF-8 stdout as the variable. A failed command stops the render and reports its exit status and stderr. Your loaded configs determine which commands run with your account's permissions.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `run` | Yes | A shell command string, or an array with an executable followed by its arguments. A string runs under `sh -c` on POSIX or `cmd.exe` on Windows. An array passes arguments directly. |
+| `run` | Yes | A shell command string, or an array with an executable followed by its arguments. An array passes arguments directly. |
+| `shell` | No | Shell for this command when `run` is a string. It takes precedence over every top-level `shell` setting and the environment default. Accepts the same syntax as the top-level setting. |
 | `trim` | No | `true` removes trailing CR and LF from stdout. Defaults to `false`. |
 | `cache` | No | `true` reuses stdout until the command definition or its watched inputs change. Defaults to `false`. |
 | `watch` | No | An ordered array of gitignore-style path patterns. Used when `cache = true`. Defaults to `[]`. |
@@ -248,13 +249,36 @@ source_listing = { run = "ls -l lib", cache = true, watch = ["../lib/**/*.c", "!
 
 The base is the directory containing the TOML that defined the winning command. A leading `/` anchors at that directory. Use `../` at the beginning to watch another directory, and `/` as the separator on every platform. For example, in `raplace.toml`, `/dir/*.txt` checks files directly inside `dir/`, `**/*.txt` checks recursively, and `!tmp.json` excludes that basename anywhere below the config directory. Later matching patterns win. A directory rule can watch its descendant files. Raplace does not follow symlink directories during the walk and excludes its own archive, indexes, and lock file from the active cache directory.
 
-For each cached command, Raplace hashes the sorted list of matching paths and records each path's modification time, creation time when available, and size. A timestamp-only touch, addition, removal, or rename invalidates the result. `watch = []` reuses the successful result until the command definition changes or its cache is cleared. Process environment changes and contents changed without changing the tracked metadata do not invalidate the result. The cache is `commands.json` inside `--cache`; it contains the commands' stdout as text. Each build directory can use its own cache.
+For each cached command, Raplace hashes the sorted list of matching paths and records each path's modification time, creation time when available, and size. A timestamp-only touch, addition, removal, or rename invalidates the result. `watch = []` reuses the successful result until the command definition or selected shell changes, or its cache is cleared. Other environment changes and contents changed without changing the tracked metadata do not invalidate the result. The cache is `commands.json` inside `--cache`; it contains the commands' stdout as text. Each build directory can use its own cache.
 
 For Git versions, running `git describe` on each render keeps tags, HEAD, and dirty status current across ordinary clones and linked worktrees. A cache watching only `src/` or `lib/` would miss changes to Git metadata and tracked files elsewhere. For a command that reads a CMake configuration, watch the relevant `CMakeCache.txt` or generated input. Use `../build*/**/CMakeCache.txt` from `.raplace/` if your build directories follow that naming convention. Prefer an exact build path when the command only reads one build. Raplace responds to file metadata changes rather than to CMake configure events.
 
+## `shell`
+
+Set the default shell for string commands at the top level of a TOML file. The last `shell` found in config load order wins. For example, a user config overrides the project's setting, and a system config can override the user's setting. A `shell` on the winning `[command]` entry takes precedence over all those defaults. When no config chooses a shell, Raplace uses `SHELL` if set. Otherwise it uses the POSIX account's login shell, falling back to `/bin/sh`, or Windows `COMSPEC`, falling back to `cmd.exe`.
+
+Use a name on PATH or a filesystem path to the executable. An explicit relative path such as `./tools/shell` is relative to the project root. A table accepts `program` and optional `args`. The `run` string is passed as the final argument. When `args` is omitted, Raplace uses `-c`, `-NoProfile -Command` for PowerShell, or `/d /s /c` for Windows `cmd.exe`.
+
+```toml
+# A user config can choose the Bash installed on this machine.
+shell = "bash"
+
+# An alternate form with an absolute executable path and specific flags.
+# shell = { program = "/bin/bash", args = ["--noprofile", "-c"] }
+
+[command]
+# Uses the effective top-level shell.
+project_name = { run = "printf '%s' ascii-chat" }
+
+# Runs this one command with fish even if the user or system default is Bash.
+shell_name = { run = "echo fish", shell = "fish", trim = true }
+```
+
+On POSIX, Raplace gets PATH from the account login shell in the system user database before starting a command. It uses the inherited PATH if it cannot get one from the account shell. Choosing a shell in TOML or through `SHELL` changes which shell runs the script. PATH still comes from the account login shell. On Windows, Raplace uses the inherited process PATH. Argument-array commands also use this PATH and execute directly.
+
 ## Merge and override rules
 
-1. **TOML file merge.** Later scalars and arrays replace earlier ones. Tables merge recursively. `[[template]]` mappings append. A later definition of a named import or command replaces that whole entry. Each file is validated independently before merging.
+1. **TOML file merge.** Later scalars and arrays replace earlier ones. Tables merge recursively. `[[template]]` mappings append. A later definition of a named import, command, or top-level `shell` replaces that whole entry. Each file is validated independently before merging.
 2. **Template values.** From lowest to highest precedence, values come from `[value]`, `[data]`, `[import]`, `[command]`, the files in `env`, then CLI `--env` files. At this stage a name replaces the whole variable, including a nested object or binary value.
 
 ```toml
