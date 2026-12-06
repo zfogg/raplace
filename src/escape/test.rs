@@ -163,6 +163,7 @@ const ARGV: &[&str] = &[
     "* ? [abc] ! # | ; & < >",
     "-42",
     "--other=still data",
+    "--",
     "☃ ⣿ e\u{0301}",
 ];
 

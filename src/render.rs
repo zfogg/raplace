@@ -92,14 +92,14 @@ pub fn run(cli: &Cli) -> Result<()> {
         .collect();
     let mut stale = stale?;
     stale.sort_unstable_by_key(|(_, entry)| entry.offset);
-    let mut archive = cache.archive(&index)?;
     let mut pending = Vec::with_capacity(stale.len());
-    for (source, entry) in stale {
-        let bytes = cache::read(&mut archive, entry)?;
-        pending.push((source.clone(), entry.target.clone(), bytes));
+    if !stale.is_empty() {
+        let mut archive = cache.archive(&index)?;
+        for (source, entry) in stale {
+            let bytes = cache::read(&mut archive, entry)?;
+            pending.push((source.clone(), entry.target.clone(), bytes));
+        }
     }
-    drop(archive);
-
     let targets: BTreeSet<_> = index.entries.values().map(|entry| &entry.target).collect();
     let mut remove = Vec::new();
     for entry in cache

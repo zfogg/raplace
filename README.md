@@ -122,3 +122,12 @@ pair and `--jobs` to set a CPU budget.
 
 Normal source edits must update file timestamps. Remove the cache directory
 when restoring file contents and preserving original timestamps on Windows.
+
+## Tests
+
+Run `cargo test --locked` for the renderer, Git hooks and CMake/Ninja fixture.
+Escape tests use available shells and editors. On Linux, set
+`RAPLACE_REQUIRE_TOOLS=1` to require Bash, Zsh, Fish, Vim, Neovim and a C
+compiler. With a recursive checkout of libflags, set
+`RAPLACE_LIBFLAGS_SOURCE=/path/to/libflags` to compile the actual libflags
+parser fixture and exercise the ascii-chat argument forms.
