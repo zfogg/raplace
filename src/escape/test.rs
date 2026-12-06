@@ -457,3 +457,42 @@ target_link_libraries(flag PRIVATE libflags)
         );
     }
 }
+
+#[test]
+fn editor_command_line_option_and_ex_output() {
+    let cases = [
+        "",
+        "single' double\" slash\\",
+        "line\nbreak\t☃",
+        "$HOME | '\"",
+    ];
+    for program in ["vim", "nvim"] {
+        if !require_tool(program) {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (index, text) in cases.into_iter().enumerate() {
+            let escaped = convert(text, rules(VIM_STRING), false).unwrap();
+            assert_eq!(convert(&escaped, rules(VIM_STRING), true).unwrap(), text);
+            let ex =
+                format!("call writefile(split(\"{escaped}\", \"\\n\", 1), 'out-{index}', 'b')");
+            let mut command = Command::new(program);
+            if program == "nvim" {
+                command.args(["--headless", "-u", "NONE"]);
+            } else {
+                command.args(["-Nu", "NONE", "-es"]);
+            }
+            success(
+                command
+                    .current_dir(dir.path())
+                    .args(["-n", "-i", "NONE", "-c", &ex, "-c", "qa!"])
+                    .output()
+                    .unwrap(),
+            );
+            assert_eq!(
+                fs::read(dir.path().join(format!("out-{index}"))).unwrap(),
+                text.as_bytes()
+            );
+        }
+    }
+}
