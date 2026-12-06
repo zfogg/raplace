@@ -56,7 +56,7 @@ fn invalid_and_ambiguous_maps() {
     }
     assert!(convert("text", rules(&[("", "x")]), false).is_err());
     assert_eq!(convert("abc", rules(&[("b", "")]), false).unwrap(), "ac");
-    let engine = environment();
+    let engine = environment(crate::encoding::Encoding::Utf8);
     assert!(
         engine
             .render_str(r#"{{ escape("abc", {"a": 12}) }}"#, context!())
@@ -71,7 +71,7 @@ fn invalid_and_ambiguous_maps() {
 
 #[test]
 fn template_function_filter_and_null_bytes() {
-    let engine = environment();
+    let engine = environment(crate::encoding::Encoding::Utf8);
     let values = context!(text => "a\0b\nc\td\re\\f", map => rules(&[
         ("\0", r"\0"), ("\n", r"\n"), ("\t", r"\t"), ("\r", r"\r"), ("\\", r"\\"),
     ]).0);

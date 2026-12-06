@@ -72,6 +72,48 @@ The TypeScript example uses `tojson` because that's the quoting those strings ne
 {{ unescape("first\\nsecond", rules) }}
 ```
 
+## Use the same data in C
+
+For C, I keep the struct declaration in the template and let `tocstruct` fill in the data. A map turns into a C99 designated initializer. Nested maps initialize nested structs, and lists initialize arrays. This example gives both fields the same string so you can see what the declaration changes.
+
+```jinja
+{% set options = {"name": "braille", "label": "braille"} %}
+struct palette {
+    const char *name;
+    char label[16];
+};
+
+static struct palette defaults = {{ options | tocstruct }};
+```
+
+That expands to `static struct palette defaults = { .label = "braille", .name = "braille" };`. The compiler matches each designator to the field's declared type. `name` points at a string literal with static storage duration. `label` gets a copy of the bytes inside the struct, so you can change its contents when the struct is writable. Its capacity needs to cover the text in bytes plus one for `\0`. An exact fit can leave off the terminator in C, and some compilers warn about it. If the text may be just as long as the array, you can check the capacity at compile time. [C array initialization](https://en.cppreference.com/c/language/array_initialization)
+
+```jinja
+/* C11 */
+_Static_assert(sizeof defaults.label >= sizeof({{ options.label | tocstruct }}),
+               "palette label needs a terminating NUL");
+```
+
+For a writable `char *` that owns its storage, allocate a copy at runtime and free it when you're done. `strlen` is for NUL-terminated text. For binary data or text with embedded NULs, use the actual byte count. A plain `char *` declaration can accept a string literal in C, but writing through that pointer is undefined behavior. [CERT C on string literals](https://cmu-sei.github.io/secure-coding-standards/sei-cert-c-coding-standard/rules/characters-and-strings-str/str30-c/)
+
+```c
+#include <stdlib.h>
+#include <string.h>
+
+static char *copy_name(const struct palette *config) {
+    size_t size = strlen(config->name) + 1;
+    char *copy = malloc(size);
+    if (copy != NULL) {
+        memcpy(copy, config->name, size);
+    }
+    return copy;  /* Caller checks for NULL and frees the copy. */
+}
+```
+
+`tocstruct` emits the initializer without a type. For an expression inside a function, put a C type in front of it to make a compound literal, as in `(struct palette){{ options | tocstruct }}`. Jinja can pass positional or keyword arguments to filters that accept them. `tocstruct` takes the value alone because storage and field types come from the C declaration. [MiniJinja filter syntax](https://docs.rs/minijinja/2.24.0/minijinja/filters/index.html)
+
+Strings emit C string literals with non-ASCII UTF-8 bytes escaped. Booleans emit `1` or `0`, and `none` emits `0`, which also works for null pointer fields. Use numeric lists for byte arrays whose contents or lengths you want to spell out explicitly. Member names must be ASCII C identifiers. Raplace rejects missing values, non-finite numbers, and integers outside the signed and unsigned 64-bit ranges. The C compiler checks the declared fields and any conversions to their destination types.
+
 ## Give the variables somewhere to live
 
 As soon as I'm scrolling past palettes to find a help string, I make a `.raplace/` directory. Run `raplace render` after making it, and Raplace will ask whether to move the old `raplace.toml` to `.raplace/config.toml`. Type `y` and press Enter to move it and keep going. Enter by itself or `n` stops the run. If both possible main files already exist, move or delete one. A `raplace.toml` inside `.raplace/` gets the same migration prompt.

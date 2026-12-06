@@ -56,12 +56,13 @@ pub fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     write(path, bytes)
 }
 
-pub(crate) fn environment() -> Environment<'static> {
+pub(crate) fn environment(encoding: crate::encoding::Encoding) -> Environment<'static> {
     let mut engine = Environment::new();
     engine.set_auto_escape_callback(|_| AutoEscape::None);
     engine.set_undefined_behavior(UndefinedBehavior::Strict);
     engine.set_keep_trailing_newline(true);
     crate::escape::register(&mut engine);
+    crate::cstruct::register(&mut engine, encoding);
     engine
 }
 
@@ -161,7 +162,7 @@ pub fn run(cli: &Cli) -> Result<()> {
         }
     }
 
-    let engine = environment();
+    let engine = environment(cli.encoding);
     let values = context.template_values(cli.encoding)?;
     let pending = crate::order::sorted(pending, |(source, ..)| source)?;
     ensure!(

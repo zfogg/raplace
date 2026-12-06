@@ -1,5 +1,6 @@
 mod cache;
 mod config;
+mod cstruct;
 mod encoding;
 mod escape;
 mod hook;
