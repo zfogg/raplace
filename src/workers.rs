@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use std::{env, ffi::OsStr, num::NonZeroUsize, thread};
 
-const VARIABLE: &str = "RAPLACE_TEMPLATING_JOBS";
+const VARIABLE: &str = "RAPLACE_JOBS";
 
 fn default_count() -> NonZeroUsize {
     thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)

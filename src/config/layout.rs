@@ -11,6 +11,21 @@ const LEGACY: &str = "raplace.toml";
 const DIRECTORY: &str = ".raplace";
 const MAIN: &str = "config.toml";
 
+pub(super) struct Discovery {
+    pub no_project: bool,
+    pub recur_limit: usize,
+}
+
+#[cfg(test)]
+impl Default for Discovery {
+    fn default() -> Self {
+        Self {
+            no_project: false,
+            recur_limit: super::DEFAULT_RECUR_LIMIT,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Locations {
     user: Vec<PathBuf>,
@@ -83,11 +98,11 @@ pub(super) fn paths(
     file: Option<&Path>,
     dir: Option<&Path>,
     home: Option<&Path>,
-    no_project: bool,
+    discovery: Discovery,
     confirm: impl FnMut(&Path, &Path) -> Result<bool>,
 ) -> Result<Vec<PathBuf>> {
     let locations = Locations::platform(home, |name| std::env::var_os(name), Path::new("/"));
-    paths_with_locations(root, file, dir, home, &locations, no_project, confirm)
+    paths_with_locations(root, file, dir, home, &locations, discovery, confirm)
 }
 
 pub(super) fn paths_with_locations(
@@ -96,9 +111,13 @@ pub(super) fn paths_with_locations(
     dir: Option<&Path>,
     home: Option<&Path>,
     locations: &Locations,
-    no_project: bool,
+    discovery: Discovery,
     mut confirm: impl FnMut(&Path, &Path) -> Result<bool>,
 ) -> Result<Vec<PathBuf>> {
+    let Discovery {
+        no_project,
+        recur_limit,
+    } = discovery;
     let file = file.map(|path| resolve(root, home, path)).transpose()?;
     let dir = dir
         .map(|path| {
@@ -158,7 +177,7 @@ pub(super) fn paths_with_locations(
     }
 
     for project in projects {
-        result.extend(project_paths(&project, false, &mut confirm)?);
+        result.extend(project_paths(&project, false, recur_limit, &mut confirm)?);
     }
     if let (Some(expected), Some(file)) = (expected, &file)
         && !expected.iter().any(|path| result.contains(path))
@@ -166,7 +185,7 @@ pub(super) fn paths_with_locations(
         bail!("config file not found: {}", file.display());
     }
     if let Some(dir) = dir.filter(|path| !is_managed(path)) {
-        let paths = fragments(&dir, false)?;
+        let paths = fragments(&dir, false, recur_limit)?;
         if paths.is_empty() {
             bail!("no TOML files in config directory {}", dir.display());
         }
@@ -174,13 +193,13 @@ pub(super) fn paths_with_locations(
     }
     if let Some(home) = home {
         let file = home.join(".config/raplace/config.toml");
-        result.extend(external_group(&file)?);
+        result.extend(external_group(&file, recur_limit)?);
         if present(&home.join(DIRECTORY))? {
-            result.extend(project_paths(home, true, &mut confirm)?);
+            result.extend(project_paths(home, true, recur_limit, &mut confirm)?);
         }
     }
     for path in locations.user.iter().chain(&locations.system) {
-        result.extend(external_group(path)?);
+        result.extend(external_group(path, recur_limit)?);
     }
     if result.is_empty() {
         if no_project {
@@ -201,14 +220,14 @@ pub(super) fn paths_with_locations(
     Ok(unique)
 }
 
-fn external_group(main: &Path) -> Result<Vec<PathBuf>> {
+fn external_group(main: &Path, recur_limit: usize) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     if present(main)? {
         files.push(main.to_owned());
     }
     let dir = main.with_file_name("config.d");
     if present(&dir)? {
-        files.extend(fragments(&dir, false)?);
+        files.extend(fragments(&dir, false, recur_limit)?);
     }
     Ok(files)
 }
@@ -237,6 +256,7 @@ fn present(path: &Path) -> Result<bool> {
 fn project_paths(
     project: &Path,
     user_level: bool,
+    recur_limit: usize,
     confirm: &mut impl FnMut(&Path, &Path) -> Result<bool>,
 ) -> Result<Vec<PathBuf>> {
     let legacy = project.join(LEGACY);
@@ -269,10 +289,10 @@ fn project_paths(
         has_main = true;
     }
     let mut result = if has_main { vec![main] } else { Vec::new() };
-    result.extend(fragments(&dir, true)?);
+    result.extend(fragments(&dir, true, recur_limit)?);
     let fragments_dir = dir.join("config.d");
-    if present(&fragments_dir)? {
-        result.extend(fragments(&fragments_dir, false)?);
+    if recur_limit > 0 && present(&fragments_dir)? {
+        result.extend(fragments(&fragments_dir, false, recur_limit - 1)?);
     }
     if result.is_empty() && !user_level {
         bail!("no TOML files in config directory {}", dir.display());
@@ -312,21 +332,26 @@ fn move_config(from: &Path, to: &Path) -> Result<()> {
     })
 }
 
-fn fragments(dir: &Path, managed: bool) -> Result<Vec<PathBuf>> {
+fn fragments(dir: &Path, managed: bool, recur_limit: usize) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
-    for entry in
-        fs::read_dir(dir).with_context(|| format!("reading config directory {}", dir.display()))?
-    {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "toml") || !entry.file_type()?.is_file() {
-            continue;
+    let mut pending = vec![(dir.to_owned(), 0)];
+    while let Some((directory, depth)) = pending.pop() {
+        for entry in fs::read_dir(&directory)
+            .with_context(|| format!("reading config directory {}", directory.display()))?
+        {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let name = entry.file_name();
+            if managed && depth == 0 && (name == MAIN || name == LEGACY || name == "config.d") {
+                continue;
+            }
+            let path = entry.path();
+            if kind.is_dir() && depth < recur_limit {
+                pending.push((path, depth + 1));
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "toml") {
+                paths.push(path);
+            }
         }
-        let filename = entry.file_name();
-        if managed && (filename == MAIN || filename == LEGACY) {
-            continue;
-        }
-        paths.push(path);
     }
-    crate::order::sorted(paths, |path| Path::new(path.file_name().unwrap()))
+    crate::order::sorted(paths, |path| path.strip_prefix(dir).unwrap())
 }

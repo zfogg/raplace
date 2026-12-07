@@ -402,3 +402,64 @@ fn config_flags_select_only_the_requested_inputs() {
         assert_eq!(text(root, "name"), expected);
     }
 }
+
+#[test]
+fn nested_config_limit_and_worker_count_preserve_layer_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(root, ".raplace/config.toml", "[value]\nchoice='main'\n");
+    write(root, ".raplace/top.toml", "[value]\ntop='top'\n");
+    write(
+        root,
+        ".raplace/one/option.toml",
+        "[value]\nfirst='one'\nchoice='one'\n",
+    );
+    write(
+        root,
+        ".raplace/two/option.toml",
+        "[value]\nsecond='two'\nchoice='two'\n",
+    );
+    write(
+        root,
+        ".raplace/config.d/local.toml",
+        "[value]\nchoice='local'\n",
+    );
+    write(
+        root,
+        ".raplace/a/b/c/d/e/f/deep.toml",
+        "[value]\nsix='six'\n",
+    );
+    write(
+        root,
+        ".raplace/a/b/c/d/e/f/g/deep.toml",
+        "[value]\nseven='seven'\n",
+    );
+    write(
+        root,
+        "template/result.j2",
+        "{{ [choice, top, first|default('-'), second|default('-'), six|default('-'), seven|default('-')] | join(',') }}",
+    );
+
+    success(run(root, BIN, &["render", "--config-dir-recur-limit", "0"]));
+    assert_eq!(text(root, "result"), "main,top,-,-,-,-");
+    for jobs in ["1", "4"] {
+        success(
+            Command::new(BIN)
+                .current_dir(root)
+                .args(["render", "--config-dir", ".raplace"])
+                .env("RAPLACE_JOBS", jobs)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(text(root, "result"), "local,top,one,two,six,-");
+    }
+    success(
+        Command::new(BIN)
+            .current_dir(root)
+            .args(["render", "--config-dir-recur-limit", "7", "--jobs", "2"])
+            .env("RAPLACE_JOBS", "invalid")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(text(root, "result"), "local,top,one,two,six,seven");
+}

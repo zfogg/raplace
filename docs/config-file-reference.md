@@ -32,7 +32,7 @@ Raplace starts at the working directory, or at `--root` if provided, and walks u
 
 ### User and system layers
 
-Raplace looks for these layers after the project even when you select the project files explicitly. Within a layer, it loads `config.toml` first, then the regular lowercase `*.toml` files directly in the neighboring `config.d/`, in the same keyed-hash order as project fragments. `config.d/` can stand alone. Missing optional files are skipped. A managed `.raplace/` directory also loads its `config.d/` after its top-level fragments.
+Raplace looks for these layers after the project even when you select the project files explicitly. Within a layer, it loads `config.toml` first, then the regular lowercase `*.toml` files in the neighboring `config.d/`, in the same keyed-hash order as project fragments. `config.d/` can stand alone. Missing optional files are skipped. A managed `.raplace/` directory also loads its `config.d/` after its other fragments.
 
 1. `~/.config/raplace/config.toml` as a single file, then `~/.raplace/` as a managed directory.
 2. The platform-specific user file, if present.
@@ -48,7 +48,7 @@ Raplace looks for absolute paths in the platform variables. Each physical config
 
 Use `raplace render --no-project` outside a project to skip the ancestor search and all project configs. Raplace requires at least one user or system config file and at least one value supplied by those configs or their dotenv layers. A CLI `--env` file alone does not satisfy that requirement. In this mode, relative paths resolve from the working directory or from `--root`. `--no-project` conflicts with `--config-file` and `--config-dir`.
 
-`--config-file` (alias `--config`) selects a file. Selecting `raplace.toml` or a main candidate inside `.raplace/` uses the managed discovery and migration rules there. An ordinary file such as `settings.toml` loads by itself. `--config-dir` selects a directory. A directory named `.raplace` uses the managed rules. An ordinary directory loads its direct TOML files as fragments with no special main filename. With both flags, the file or its managed group loads before the directory or its group. The same path is loaded once.
+`--config-file` (alias `--config`) selects a file. Selecting `raplace.toml` or a main candidate inside `.raplace/` uses the managed discovery and migration rules there. An ordinary file such as `settings.toml` loads by itself. `--config-dir` selects a directory. A directory named `.raplace` uses the managed rules. An ordinary directory loads its TOML files as fragments with no special main filename. Raplace scans up to six nested directories by default. Set `--config-dir-recur-limit 0` to read only files in the selected directory. Raplace hashes paths relative to the fragment directory, using forward slashes, and skips symlink entries. It parses the collected TOML files in parallel and merges them in the established order. With both flags, the file or its managed group loads before the directory or its group. The same path is loaded once.
 
 Fragments are regular files ending in lowercase `.toml` directly in the selected directory. Subdirectories and symlinks are skipped. Raplace normalizes each filename to Unicode NFC, sorts by keyed BLAKE3 hash bytes, and breaks hash ties by normalized filename. The key uses the bytes `raplace` and the context `zfogg/raplace deterministic file ordering v1`. Filenames that normalize to the same name are an error.
 
@@ -294,4 +294,4 @@ payload = { path = "packet.bin", encoding = "binary" }
 payload = { base64 = "aGk=", encoding = "ascii" }
 ```
 
-Render-wide `jobs`, `cache`, `output`, and `encoding` are CLI options. Set the default worker count in the process environment with `RAPLACE_TEMPLATING_JOBS` or pass `--jobs` for one invocation.
+Render-wide `jobs`, `cache`, `output`, and `encoding` are CLI options. Set the default worker count for config parsing and rendering in the process environment with `RAPLACE_JOBS` or pass `--jobs` for one invocation.

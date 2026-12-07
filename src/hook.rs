@@ -30,6 +30,12 @@ pub fn run(cli: &Cli, install: bool) -> Result<()> {
             script.push_str(&format!(" {flag} {}", quote(path)?));
         }
     }
+    if cli.config_dir_recur_limit != crate::config::DEFAULT_RECUR_LIMIT {
+        script.push_str(&format!(
+            " --config-dir-recur-limit {}",
+            cli.config_dir_recur_limit
+        ));
+    }
     for layer in &cli.env {
         script.push_str(" --env ");
         script.push_str(&quote(layer)?);

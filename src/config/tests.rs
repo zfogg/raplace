@@ -8,7 +8,7 @@ fn load(root: &Path, file: Option<&Path>, dir: Option<&Path>) -> Result<Config> 
         dir,
         None,
         &layout::Locations::default(),
-        false,
+        layout::Discovery::default(),
         |_, _| Ok(true),
     )?;
     Config::read(&paths)
@@ -34,7 +34,7 @@ fn fixtures_pin_config_order_and_main_precedence() -> Result<()> {
             None,
             None,
             &layout::Locations::default(),
-            false,
+            layout::Discovery::default(),
             |_, _| panic!("unexpected migration"),
         )?;
         let filenames: Vec<_> = paths
@@ -65,7 +65,10 @@ fn home_fixture_loads_after_the_project_and_can_be_selected_explicitly() -> Resu
             None,
             Some(&home),
             &locations,
-            file.is_none(),
+            layout::Discovery {
+                no_project: file.is_none(),
+                ..Default::default()
+            },
             |_, _| Ok(false),
         )?;
         assert_eq!(paths.len(), 1);
@@ -83,7 +86,7 @@ fn home_fixture_loads_after_the_project_and_can_be_selected_explicitly() -> Resu
         None,
         Some(&home),
         &locations,
-        false,
+        layout::Discovery::default(),
         |_, _| Ok(false),
     )?;
     let local = Config::read(&paths)?;
@@ -136,7 +139,7 @@ fn platform_layers(variables: &[(&str, &str)], user: &[&str], system: &[&str]) -
             None,
             Some(&home),
             &locations,
-            false,
+            layout::Discovery::default(),
             |_, _| Ok(false),
         )?;
         assert_eq!(paths, expected);

@@ -19,6 +19,8 @@ mod layout;
 #[cfg(test)]
 mod tests;
 
+pub const DEFAULT_RECUR_LIMIT: usize = 6;
+
 const STARTER: &str = r#"# Raplace reads paths relative to the project root.
 env = [".env", ".env.local"]
 
@@ -371,35 +373,50 @@ impl Config {
     }
 
     pub fn load(
+        cli: &crate::Cli,
         root: &Path,
-        file: Option<&Path>,
-        dir: Option<&Path>,
         home: Option<&Path>,
-        no_project: bool,
         input: &mut impl BufRead,
         prompt: &mut impl Write,
     ) -> Result<Self> {
-        let paths = layout::paths(root, file, dir, home, no_project, |from, to| {
-            writeln!(prompt, "Expected the main config at {}.", to.display())?;
-            confirm(
-                input,
-                prompt,
-                format_args!("Move {} to {}?", from.display(), to.display()),
-            )
-        })?;
+        let paths = layout::paths(
+            root,
+            cli.config_file.as_deref(),
+            cli.config_dir.as_deref(),
+            home,
+            layout::Discovery {
+                no_project: cli.no_project,
+                recur_limit: cli.config_dir_recur_limit,
+            },
+            |from, to| {
+                writeln!(prompt, "Expected the main config at {}.", to.display())?;
+                confirm(
+                    input,
+                    prompt,
+                    format_args!("Move {} to {}?", from.display(), to.display()),
+                )
+            },
+        )?;
         Self::read(&paths)
     }
 
     fn read(paths: &[PathBuf]) -> Result<Self> {
         let mut merged = toml::Table::new();
         let mut command_origins = BTreeMap::new();
-        for path in paths {
-            let source = text(path)?;
-            let table: toml::Table =
-                toml::from_str(&source).with_context(|| format!("parsing {}", path.display()))?;
-            let config = Config::deserialize(toml::Value::Table(table.clone()))
-                .with_context(|| format!("validating {}", path.display()))?;
-            command_origins.extend(config.command.into_keys().map(|name| (name, path.clone())));
+        let layers: Vec<Result<_>> = paths
+            .par_iter()
+            .map(|path| {
+                let source = text(path)?;
+                let table: toml::Table = toml::from_str(&source)
+                    .with_context(|| format!("parsing {}", path.display()))?;
+                let config = Config::deserialize(toml::Value::Table(table.clone()))
+                    .with_context(|| format!("validating {}", path.display()))?;
+                Ok((table, config.command))
+            })
+            .collect();
+        for (path, layer) in paths.iter().zip(layers) {
+            let (table, commands) = layer?;
+            command_origins.extend(commands.into_keys().map(|name| (name, path.clone())));
             merge(&mut merged, table, true);
         }
         let mut config = Config::deserialize(toml::Value::Table(merged))

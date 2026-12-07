@@ -76,7 +76,7 @@ fn render(root: &Path, workers: usize, revision: &mut usize, sites: usize) -> Du
     let start = Instant::now();
     let output = Command::new(env!("CARGO_BIN_EXE_raplace"))
         .current_dir(root)
-        .env("RAPLACE_TEMPLATING_JOBS", workers.to_string())
+        .env("RAPLACE_JOBS", workers.to_string())
         .arg("render")
         .output()
         .unwrap();

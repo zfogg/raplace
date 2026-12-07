@@ -25,6 +25,9 @@ struct Cli {
     /// Read TOML configuration fragments in Raplace's deterministic hash order
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
+    /// Maximum number of nested config directories below the config root
+    #[arg(long, global = true, default_value_t = config::DEFAULT_RECUR_LIMIT)]
+    config_dir_recur_limit: usize,
     /// Use only user and system configuration, without discovering a project
     #[arg(long, global = true, conflicts_with_all = ["config_file", "config_dir"])]
     no_project: bool,
@@ -40,7 +43,7 @@ struct Cli {
     /// Additional dotenv overlay, applied last (repeatable)
     #[arg(long, global = true)]
     env: Vec<PathBuf>,
-    /// Rendering workers (overrides RAPLACE_TEMPLATING_JOBS)
+    /// Config parsing and rendering workers (overrides RAPLACE_JOBS)
     #[arg(long, global = true)]
     jobs: Option<std::num::NonZeroUsize>,
     /// Encoding of template sources and rendered files

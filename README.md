@@ -27,7 +27,8 @@ The [template language reference](docs/template-language-reference.md) covers Mi
 | --- | --- |
 | `--root DIR` | Start project discovery in another directory. Defaults to the working directory. |
 | `--config-file FILE` | Select a TOML config explicitly. `--config` is an alias. |
-| `--config-dir DIR` | Load the TOML files in a config directory. Can be combined with `--config-file`. |
+| `--config-dir DIR` | Load TOML from a config directory. Project discovery defaults to `.raplace/`. Can be combined with `--config-file`. |
+| `--config-dir-recur-limit N` | Scan up to N nested config directories. Defaults to 6. Use 0 for files in the config directory itself. |
 | `--no-project` | Skip project discovery and use only user and system config. At least one template value must come from those files. Leave out `--config-file` and `--config-dir` in this mode. |
 | `--env FILE` | Add a dotenv override after the configured files. Repeat it to add more layers. |
 | `--output DIR` | Write generated files under this directory. Relative paths start at the project root, which is also the default output directory. |
@@ -35,7 +36,7 @@ The [template language reference](docs/template-language-reference.md) covers Mi
 | `--encoding utf8` | Render UTF-8 source and output. This is the default. |
 | `--encoding ascii` | Reject non-ASCII bytes in sources and generated files. |
 | `--encoding binary` | Render raw bytes and binary imports, including NULs. |
-| `--jobs N` | Set the worker count for this run. Otherwise Raplace reads `RAPLACE_TEMPLATING_JOBS` or uses the available logical CPUs. |
+| `--jobs N` | Set the TOML parsing and rendering worker count for this run. Otherwise Raplace reads `RAPLACE_JOBS` or uses the available logical CPUs. |
 
 When you print or install a hook, it carries over your render options. `--root` selects the Git checkout to install into. Pick the examples that match your checkout and config layout.
 
@@ -65,7 +66,7 @@ raplace render --output build-debug/generated --cache build-debug/raplace
 raplace render --jobs 4 --encoding ascii --output build-ascii/generated --cache build-ascii/raplace
 
 # Set the default worker count for all Raplace runs from this shell.
-export RAPLACE_TEMPLATING_JOBS=4
+export RAPLACE_JOBS=4
 
 # Assemble binary output in its own build directory.
 raplace render --encoding binary --output build-binary/generated --cache build-binary/raplace
@@ -158,7 +159,7 @@ Once `raplace.toml` starts getting crowded, make a `.raplace/` directory. I can 
 
 If you create `.raplace/` alongside `raplace.toml`, Raplace offers to move the main file into `.raplace/config.toml`. A `raplace.toml` already inside `.raplace/` gets the same offer. Type `y` and press Enter to move it and keep going. Enter on its own, `n`, or closed stdin stops the run. If two files could be the main config, move or remove one before running again.
 
-The rest of the top-level `.toml` files are sorted by a keyed BLAKE3 hash of their names relative to the config directory, such as `palette.toml`. Raplace derives the key from the ASCII bytes `raplace` and a fixed context string. It normalizes names to Unicode NFC and breaks hash ties by normalized filename. Tables merge, later values win, and `[[template]]` entries accumulate. Paths inside every file are relative to the project root.
+The remaining `.toml` files are sorted by a keyed BLAKE3 hash of their names relative to the config directory, such as `options/palette.toml`. Raplace derives the key from the ASCII bytes `raplace` and a fixed context string. It normalizes names to Unicode NFC and breaks hash ties by normalized filename. Tables merge, later values win, and `[[template]]` entries accumulate. Paths inside every file are relative to the project root.
 
 Use `raplace render --config-file raplace.toml` or `raplace render --config-dir .raplace/` to choose your inputs explicitly. Pass both to load the file before the directory. `raplace --create-config` prints a starter to stdout. `raplace --create-config raplace.toml` writes it and asks `[y/N]` if the file already exists.
 
@@ -185,7 +186,7 @@ Run `raplace hook --install` to refresh generated files on commit, checkout, mer
 
 ## The tarball is because of Windows
 
-Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run puts an index and an uncompressed tarball under `build/raplace/`. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Raplace uses every available logical CPU by default. Set `RAPLACE_TEMPLATING_JOBS` to a positive worker count if you want to give the rest of your build some room. `--jobs` overrides it for a single invocation.
+Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run puts an index and an uncompressed tarball under `build/raplace/`. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Raplace uses every available logical CPU by default. Set `RAPLACE_JOBS` to a positive worker count if you want to give the rest of your build some room. `--jobs` overrides it for a single invocation.
 
 Raplace keeps the archive reads in disk order, then sorts the render queue with the same function it uses for config fragments. Templates use repository-relative paths with `/` separators as their hash input. The queue order is repeatable across machines. Workers finish whenever they’re done.
 

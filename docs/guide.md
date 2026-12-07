@@ -301,7 +301,7 @@ On Windows I wanted to stop opening every template just to feed it back into a r
 The default worker count is the number of available logical CPUs. When I'm building other things at the same time, I can turn the count down for a terminal session or a single render.
 
 ```sh
-export RAPLACE_TEMPLATING_JOBS=8
+export RAPLACE_JOBS=8
 raplace render
 raplace render --jobs 1
 cargo test --locked
@@ -309,7 +309,7 @@ cargo test --release --locked --test stress -- --ignored --nocapture
 ```
 
 ```powershell
-$env:RAPLACE_TEMPLATING_JOBS = '8'
+$env:RAPLACE_JOBS = '8'
 raplace render
 Measure-Command { raplace render --jobs 16 }
 typeperf '\Processor Information(*)\% Processor Time' -si 1

@@ -159,11 +159,9 @@ pub fn run(cli: &Cli) -> Result<()> {
     let root = Config::root(cli)?;
     let home = std::env::home_dir();
     let mut config = Config::load(
+        cli,
         &root,
-        cli.config_file.as_deref(),
-        cli.config_dir.as_deref(),
         home.as_deref(),
-        cli.no_project,
         &mut std::io::stdin().lock(),
         &mut std::io::stderr().lock(),
     )?;
