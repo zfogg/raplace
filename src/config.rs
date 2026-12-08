@@ -430,7 +430,7 @@ impl Config {
         root: &Path,
         overlay: &[PathBuf],
         home: Option<&Path>,
-        cache: &Path,
+        cache: &crate::cache::Location,
     ) -> Result<Values> {
         let mut values = self.value;
         let mut structured = BTreeMap::new();
@@ -523,7 +523,7 @@ impl Sources {
     pub fn discover(
         &self,
         root: &Path,
-        cache: &Path,
+        cache: &crate::cache::Location,
         output: &Path,
     ) -> Result<BTreeMap<PathBuf, PathBuf>> {
         let groups: Result<Vec<_>> = self
@@ -557,7 +557,7 @@ impl Sources {
                     .git_global(false)
                     .filter_entry(move |entry| {
                         entry.file_name() != ".git"
-                            && entry.path() != cache
+                            && !cache.excludes_source(entry.path())
                             && skip_output
                                 .as_ref()
                                 .is_none_or(|output| entry.path() != output)
@@ -604,6 +604,7 @@ impl Sources {
             }
         }
         for target in inputs.values() {
+            cache.check_output(output, target)?;
             for parent in target.ancestors().skip(1) {
                 let key = if cfg!(windows) {
                     parent.to_string_lossy().to_lowercase()

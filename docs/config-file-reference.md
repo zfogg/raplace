@@ -111,7 +111,17 @@ Without `template`, Raplace scans `template/` with no output prefix. Top-level `
 
 Paths cannot be absolute or contain `..`. A missing `root` contributes no files. An existing root must resolve to a directory within the project. Raplace scans regular files ending in lowercase `.j2` recursively and strips that suffix from generated names. It honors repository ignore rules, includes eligible hidden files, and does not follow symlinks during the walk. It skips `.git`, the cache, and a separate destination directory below the source root. Duplicate source or destination mappings and file-versus-directory destination collisions are errors. On Windows, destination collision checks ignore case.
 
-CLI `--output` selects the common destination and defaults to the project root. CLI `--cache` selects the archive and index directory and defaults to `build/raplace`. Use separate caches for different source or destination directories.
+CLI `--output` selects the common destination and defaults to the project root.
+
+### Cache location
+
+The CLI puts its cache under `~/.cache/raplace/` on Unix and `<user temp>/raplace/cache/` on Windows. Raplace hashes the canonical detected project root and output directory to pick a subdirectory. Running from a nested directory reuses the detected project's cache. Linked Git worktrees and different output directories get separate caches.
+
+Pass `--cache-dir DIR` to use an exact cache directory, or `--cache-file FILE` to set the exact uncompressed tar archive path. Raplace warns if the filename lacks a `.tar` extension and continues using the specified path. A named archive keeps its index, lock, and cached command output in the adjacent `FILE.raplace/` directory. Relative CLI paths start at the detected project root. Reserve each explicit directory or file for one project and output pair.
+
+An explicit flag overrides both environment variables. Without a flag, set either `RAPLACE_CACHE_DIR` or `RAPLACE_CACHE_FILE`. Both flags together or both nonempty environment variables without a flag are errors.
+
+The CMake module defaults to `<build>/raplace/`. Set the CMake variable `RAPLACE_CACHE_DIR` or `RAPLACE_CACHE_FILE` to override it. A per-call `CACHE_DIR` or `CACHE_FILE` argument to `raplace_render` or `raplace_add_target` takes precedence over CMake variables, which take precedence over the process environment. Relative CMake cache paths start at the current binary directory.
 
 ## `[value]`
 
@@ -249,7 +259,7 @@ source_listing = { run = "ls -l lib", cache = true, watch = ["../lib/**/*.c", "!
 
 The base is the directory containing the TOML that defined the winning command. A leading `/` anchors at that directory. Use `../` at the beginning to watch another directory, and `/` as the separator on every platform. For example, in `raplace.toml`, `/dir/*.txt` checks files directly inside `dir/`, `**/*.txt` checks recursively, and `!tmp.json` excludes that basename anywhere below the config directory. Later matching patterns win. A directory rule can watch its descendant files. Raplace does not follow symlink directories during the walk and excludes its own archive, indexes, and lock file from the active cache directory.
 
-For each cached command, Raplace hashes the sorted list of matching paths and records each path's modification time, creation time when available, and size. A timestamp-only touch, addition, removal, or rename invalidates the result. `watch = []` reuses the successful result until the command definition or selected shell changes, or its cache is cleared. Other environment changes and contents changed without changing the tracked metadata do not invalidate the result. The cache is `commands.json` inside `--cache`; it contains the commands' stdout as text. Each build directory can use its own cache.
+For each cached command, Raplace hashes the sorted list of matching paths and records each path's modification time, creation time when available, and size. A timestamp-only touch, addition, removal, or rename invalidates the result. `watch = []` reuses the successful result until the command definition or selected shell changes, or its cache is cleared. Other environment changes and contents changed without changing the tracked metadata do not invalidate the result. Raplace stores the commands' stdout as text in `commands.json` within the cache directory or the named archive's state directory.
 
 For Git versions, running `git describe` on each render keeps tags, HEAD, and dirty status current across ordinary clones and linked worktrees. A cache watching only `src/` or `lib/` would miss changes to Git metadata and tracked files elsewhere. For a command that reads a CMake configuration, watch the relevant `CMakeCache.txt` or generated input. Use `../build*/**/CMakeCache.txt` from `.raplace/` if your build directories follow that naming convention. Prefer an exact build path when the command only reads one build. Raplace responds to file metadata changes rather than to CMake configure events.
 
@@ -294,4 +304,4 @@ payload = { path = "packet.bin", encoding = "binary" }
 payload = { base64 = "aGk=", encoding = "ascii" }
 ```
 
-Render-wide `jobs`, `cache`, `output`, and `encoding` are CLI options. Set the default worker count for config parsing and rendering in the process environment with `RAPLACE_JOBS` or pass `--jobs` for one invocation.
+The CLI accepts `--jobs`, `--cache-dir`, `--cache-file`, `--output`, and `--encoding` for the whole render. Set the default worker count for config parsing and rendering in the process environment with `RAPLACE_JOBS` or pass `--jobs` for one invocation.

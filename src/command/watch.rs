@@ -30,7 +30,11 @@ struct Rule {
     matcher: Gitignore,
 }
 
-pub(super) fn snapshot(base: &Path, patterns: &[String], cache: &Path) -> Result<Snapshot> {
+pub(super) fn snapshot(
+    base: &Path,
+    patterns: &[String],
+    cache: &crate::cache::Location,
+) -> Result<Snapshot> {
     let mut rules = Vec::new();
     let mut scopes = BTreeSet::new();
     if !patterns.is_empty() {
@@ -68,7 +72,7 @@ pub(super) fn snapshot(base: &Path, patterns: &[String], cache: &Path) -> Result
     let mut files = BTreeMap::new();
     let mut scanned: Vec<PathBuf> = Vec::new();
     for start in scopes {
-        if cache_artifact(&start, cache) || scanned.iter().any(|parent| start.starts_with(parent)) {
+        if cache.excludes_watch(&start) || scanned.iter().any(|parent| start.starts_with(parent)) {
             continue;
         }
         match fs::symlink_metadata(&start) {
@@ -86,7 +90,7 @@ pub(super) fn snapshot(base: &Path, patterns: &[String], cache: &Path) -> Result
         for item in WalkBuilder::new(&start)
             .standard_filters(false)
             .follow_links(false)
-            .filter_entry(move |item| !cache_artifact(item.path(), &cache))
+            .filter_entry(move |item| !cache.excludes_watch(item.path()))
             .build()
         {
             let item = item.with_context(|| format!("walking watch scope {}", start.display()))?;
@@ -114,17 +118,6 @@ pub(super) fn snapshot(base: &Path, patterns: &[String], cache: &Path) -> Result
         membership: membership.finalize().to_hex().to_string(),
         timestamps: files.into_values().collect(),
     })
-}
-
-fn cache_artifact(path: &Path, cache: &Path) -> bool {
-    if path.parent() != Some(cache) {
-        return false;
-    }
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    matches!(name, "lock" | "index.json" | "commands.json")
-        || (name.starts_with("source-") && name.ends_with(".tar"))
 }
 
 fn watch_base(base: &Path, glob: &str) -> Result<(PathBuf, String)> {

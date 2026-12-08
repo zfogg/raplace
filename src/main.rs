@@ -34,9 +34,12 @@ struct Cli {
     /// Print a starter config or write it to FILE
     #[arg(long, value_name = "FILE", num_args = 0..=1)]
     create_config: Option<Option<PathBuf>>,
-    /// Archive and index directory (relative to root unless absolute)
-    #[arg(long, global = true, default_value = "build/raplace")]
-    cache: PathBuf,
+    /// Cache directory (overrides RAPLACE_CACHE_DIR and RAPLACE_CACHE_FILE)
+    #[arg(long, global = true, conflicts_with = "cache_file")]
+    cache_dir: Option<PathBuf>,
+    /// Exact archive path (overrides RAPLACE_CACHE_DIR and RAPLACE_CACHE_FILE)
+    #[arg(long, global = true, conflicts_with = "cache_dir")]
+    cache_file: Option<PathBuf>,
     /// Generated file directory (relative to root unless absolute)
     #[arg(long, global = true, default_value = ".")]
     output: PathBuf,
@@ -70,6 +73,10 @@ enum Command {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    // Clap checks conflicts within each command, but these are global options.
+    if cli.cache_dir.is_some() && cli.cache_file.is_some() {
+        bail!("use only one of --cache-dir and --cache-file");
+    }
     if let Some(path) = &cli.create_config {
         if cli.command.is_some() {
             bail!("--create-config must be used without a subcommand");

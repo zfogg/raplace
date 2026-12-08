@@ -169,13 +169,11 @@ pub fn run(cli: &Cli) -> Result<()> {
     let output = root.join(&cli.output);
     fs::create_dir_all(&output)?;
     let output = output.canonicalize()?;
-    let directory = root.join(&cli.cache);
-    fs::create_dir_all(&directory)?;
-    let directory = directory.canonicalize()?;
-    let cache = Cache::open(&directory, &root, &output)?;
+    let location = cache::Location::resolve(cli, &root, &output, home.as_deref())?;
+    let cache = Cache::open(&location, &root, &output)?;
     let (context, index) = rayon::join(
         || {
-            let context = config.context(&root, &cli.env, home.as_deref(), &directory)?;
+            let context = config.context(&root, &cli.env, home.as_deref(), &location)?;
             ensure!(
                 !cli.no_project || context.has_config_value(),
                 "--no-project needs at least one template variable from user or system configuration"
@@ -183,13 +181,7 @@ pub fn run(cli: &Cli) -> Result<()> {
             let digest = context.digest(cli.encoding)?;
             Ok((context, digest))
         },
-        || {
-            cache.refresh(
-                &root,
-                &output,
-                sources.discover(&root, &directory, &output)?,
-            )
-        },
+        || cache.refresh(&root, &output, sources.discover(&root, &location, &output)?),
     );
     let (context, digest) = context?;
     let mut index = index?;

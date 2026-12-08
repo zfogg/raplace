@@ -210,7 +210,7 @@ def run_once(engine, root, files, jobs, raplace):
     begin = time.perf_counter()
     if engine in RAPLACE:
         invoke([raplace, "render", "--jobs", str(jobs), "--encoding", engine.split("-", 1)[1],
-                "--output", "out", "--cache", f"cache-{engine}"], directory)
+                "--output", "out", "--cache-dir", f"cache-{engine}"], directory)
     else:
         groups = [files[i::jobs] for i in range(jobs)]
         with ThreadPoolExecutor(max_workers=jobs) as pool:

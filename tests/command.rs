@@ -21,6 +21,8 @@ fn cli(root: &Path) -> Command {
     command
         .current_dir(root)
         .env_remove("SHELL")
+        .env_remove("RAPLACE_CACHE_FILE")
+        .env("RAPLACE_CACHE_DIR", "build/raplace")
         .env("HOME", &isolated)
         .env("USERPROFILE", &isolated)
         .env("APPDATA", &isolated)
@@ -232,7 +234,7 @@ result = {{ run = {}, trim = true, cache = true, watch = ["/dir/*.txt", "**/*.js
     success(render(root, &args));
     assert_eq!(invocations(root), 2);
 
-    let alternate = [args.as_slice(), &["--cache", "build/alternate"]].concat();
+    let alternate = [args.as_slice(), &["--cache-dir", "build/alternate"]].concat();
     success(render(root, &alternate));
     success(render(root, &alternate));
     assert_eq!(invocations(root), 3);
@@ -265,7 +267,7 @@ result = {{ run = {}, cache = true, watch = ["/build/"] }}
         "build/CMakeCache.txt",
         "CMAKE_MAKE_PROGRAM:FILEPATH=ninja\n",
     );
-    let args = ["--cache", "build"];
+    let args = ["--cache-dir", "build"];
     success(render(root, &args));
     success(render(root, &args));
     assert_eq!(invocations(root), 1);

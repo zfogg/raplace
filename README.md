@@ -32,7 +32,8 @@ The [template language reference](docs/template-language-reference.md) covers Mi
 | `--no-project` | Skip project discovery and use only user and system config. At least one template value must come from those files. Leave out `--config-file` and `--config-dir` in this mode. |
 | `--env FILE` | Add a dotenv override after the configured files. Repeat it to add more layers. |
 | `--output DIR` | Write generated files under this directory. Relative paths start at the project root, which is also the default output directory. |
-| `--cache DIR` | Keep the template archive, indexes, and cached command output here. Relative paths start at the project root. The default is `build/raplace`. Use a separate cache for each output directory. |
+| `--cache-dir DIR` | Keep the archive and its state in this directory. `RAPLACE_CACHE_DIR` supplies the directory when neither cache flag is given. |
+| `--cache-file FILE` | Use this exact tar archive path and keep state in the adjacent `FILE.raplace/` directory. `RAPLACE_CACHE_FILE` supplies the path when neither cache flag is given. |
 | `--encoding utf8` | Render UTF-8 source and output. This is the default. |
 | `--encoding ascii` | Reject non-ASCII bytes in sources and generated files. |
 | `--encoding binary` | Render raw bytes and binary imports, including NULs. |
@@ -60,16 +61,16 @@ raplace render --config-file settings.toml --config-dir config/preview
 raplace render --env .env.preview --env .env.machine
 
 # Keep generated files and the cache together for a debug build.
-raplace render --output build-debug/generated --cache build-debug/raplace
+raplace render --output build-debug/generated --cache-dir build-debug/raplace
 
 # Use four workers and require ASCII output in a separate build.
-raplace render --jobs 4 --encoding ascii --output build-ascii/generated --cache build-ascii/raplace
+raplace render --jobs 4 --encoding ascii --output build-ascii/generated --cache-dir build-ascii/raplace
 
 # Set the default worker count for all Raplace runs from this shell.
 export RAPLACE_JOBS=4
 
 # Assemble binary output in its own build directory.
-raplace render --encoding binary --output build-binary/generated --cache build-binary/raplace
+raplace render --encoding binary --output build-binary/generated --cache-dir build-binary/raplace
 
 # Render a scratch directory using only user and system config.
 raplace render --no-project --root ./scratch
@@ -84,7 +85,7 @@ raplace cmake --file cmake/Raplace.cmake
 raplace hook
 
 # Install the hooks with the debug build's output and cache paths.
-raplace hook --install --output build-debug/generated --cache build-debug/raplace
+raplace hook --install --output build-debug/generated --cache-dir build-debug/raplace
 
 # Look up the render flags.
 raplace help render
@@ -182,11 +183,13 @@ target_include_directories(app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 CMake renders it at configure time and refreshes it before the targets that need it build. List the generated files those targets depend on in `OUTPUTS`. When the bytes come out the same, Raplace leaves the file alone, so Ninja has no reason to rebuild everything that includes it.
 
-Run `raplace hook --install` to refresh generated files on commit, checkout, merge, and rewrite. The hooks leave staging up to you. If you already have hooks, `raplace hook` prints the script so you can borrow the render command. To have Git and CMake update the same files, point them at the same output and cache directories. For the CMake example above with a build directory named `build`, use `raplace hook --install --output build/generated --cache build/raplace/cmake`.
+Run `raplace hook --install` to refresh generated files on commit, checkout, merge, and rewrite. The hooks leave staging up to you. If you already have hooks, `raplace hook` prints the script so you can borrow the render command. To have Git and CMake update the same files, point them at the same output and cache directories. For the CMake example above with a build directory named `build`, use `raplace hook --install --output build/generated --cache-dir build/raplace/cmake`.
 
 ## The tarball is because of Windows
 
-Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run puts an index and an uncompressed tarball under `build/raplace/`. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Raplace uses every available logical CPU by default. Set `RAPLACE_JOBS` to a positive worker count if you want to give the rest of your build some room. `--jobs` overrides it for a single invocation.
+Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run writes an index and an uncompressed tarball. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Raplace uses every available logical CPU by default. Set `RAPLACE_JOBS` to a positive worker count if you want to give the rest of your build some room. `--jobs` overrides it for a single invocation.
+
+The CLI defaults to `~/.cache/raplace/` on Unix and `<user temp>/raplace/cache/` on Windows, with a separate cache for each detected project root and output directory. Linked Git worktrees get separate caches. CMake defaults to `<build>/raplace/`. See [cache settings](docs/config-file-reference.md#cache-location) for relative paths and override precedence.
 
 Raplace keeps the archive reads in disk order, then sorts the render queue with the same function it uses for config fragments. Templates use repository-relative paths with `/` separators as their hash input. The queue order is repeatable across machines. Workers finish whenever they’re done.
 

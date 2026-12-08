@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::json;
 use std::io::Cursor;
+
+fn cache(root: &Path) -> crate::cache::Location {
+    crate::cache::Location::for_test(root.join("cache"))
+}
+
 fn load(root: &Path, file: Option<&Path>, dir: Option<&Path>) -> Result<Config> {
     let paths = layout::paths_with_locations(
         root,
@@ -43,7 +48,7 @@ fn fixtures_pin_config_order_and_main_precedence() -> Result<()> {
             .collect();
         assert_eq!(filenames, expected, "{scenario}");
         let context = load(&root, None, None)?
-            .context(&root, &[], None, &root.join("cache"))?
+            .context(&root, &[], None, &cache(&root))?
             .text;
         assert_eq!(context["choice"], winner, "{scenario}");
         if scenario == "order" {
@@ -75,7 +80,7 @@ fn home_fixture_loads_after_the_project_and_can_be_selected_explicitly() -> Resu
         let config = Config::read(&paths)?;
         assert_eq!(
             config
-                .context(empty.path(), &[], None, &empty.path().join("cache"))?
+                .context(empty.path(), &[], None, &cache(empty.path()))?
                 .text["choice"],
             "home"
         );
@@ -92,7 +97,7 @@ fn home_fixture_loads_after_the_project_and_can_be_selected_explicitly() -> Resu
     let local = Config::read(&paths)?;
     assert_eq!(
         local
-            .context(empty.path(), &[], None, &empty.path().join("cache"))?
+            .context(empty.path(), &[], None, &cache(empty.path()))?
             .text["choice"],
         "home"
     );
@@ -144,7 +149,7 @@ fn platform_layers(variables: &[(&str, &str)], user: &[&str], system: &[&str]) -
         )?;
         assert_eq!(paths, expected);
         let values = Config::read(&paths)?
-            .context(&project, &[], Some(&home), &project.join("cache"))?
+            .context(&project, &[], Some(&home), &cache(&project))?
             .text;
         assert_eq!(values["latest"], expected.len() - 1);
         assert!((0..expected.len()).all(|index| values[&format!("layer_{index}")] == true));
@@ -217,7 +222,7 @@ fn local_import_configuration_replaces_the_full_import() -> Result<()> {
         "[import]\nkey = { base64 = '/w==' }\n",
     )?;
     let config = load(root, None, None)?;
-    let values = config.context(root, &[], None, &root.join("cache"))?;
+    let values = config.context(root, &[], None, &cache(root))?;
     assert_eq!(values.binary["key"], [0xff]);
     assert!(values.text.is_empty());
     Ok(())
@@ -233,14 +238,14 @@ fn explicit_file_and_default_discovery() -> Result<()> {
     fs::write(root.join("other.toml"), "[value]\nname = 'other'\n")?;
     assert_eq!(
         load(root, None, None)?
-            .context(root, &[], None, &root.join("cache"))?
+            .context(root, &[], None, &cache(root))?
             .text,
         *json!({"name": "site"}).as_object().unwrap()
     );
     for file in [PathBuf::from("other.toml"), root.join("other.toml")] {
         assert_eq!(
             load(root, Some(&file), None)?
-                .context(root, &[], None, &root.join("cache"))?
+                .context(root, &[], None, &cache(root))?
                 .text,
             *json!({"name": "other"}).as_object().unwrap()
         );
@@ -280,13 +285,13 @@ fn fragments_merge_in_order_and_preserve_repository_relative_imports() -> Result
             .collect::<Vec<_>>(),
         [Path::new("two"), Path::new("one")]
     );
-    let context = config.context(root, &[], None, &root.join("cache"))?.text;
+    let context = config.context(root, &[], None, &cache(root))?.text;
     assert_eq!(
         Value::Object(context),
         json!({"group": {"choice": "first", "extra": true}, "certificate": "one\ntwo\n", "ENV_VALUE": "local"})
     );
     let both = load(root, Some(Path::new("raplace.toml")), dir)?
-        .context(root, &[], None, &root.join("cache"))?
+        .context(root, &[], None, &cache(root))?
         .text;
     assert_eq!(both["base"], true);
     assert_eq!(
@@ -344,7 +349,7 @@ fn starter_prints_and_creates_a_valid_toml_file() -> Result<()> {
     assert!(output.is_empty() && prompt.is_empty());
     assert_eq!(
         load(root, Some(&path), None)?
-            .context(root, &[], None, &root.join("cache"))?
+            .context(root, &[], None, &cache(root))?
             .text,
         *json!({"project": "example"}).as_object().unwrap()
     );

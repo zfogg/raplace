@@ -57,7 +57,7 @@ fn archive_layers_edits_additions_removals_and_recovery() {
         "{% set x = entry[0] %}{% if x == 1 %}{{ name }}{% endif %}\n{% for n in entry %}{{ n }}{% endfor %}\n{{ cert }}",
     );
     write(dir, "template/b.j2", "unchanged");
-    let render = || success(run(dir, BIN, &["render"]));
+    let render = || success(run(dir, BIN, &["render", "--cache-dir", "build/raplace"]));
     render();
     assert_eq!(text(dir, "a"), format!("local\n123\n{cert}"));
     let archive = || {
@@ -82,13 +82,17 @@ fn archive_layers_edits_additions_removals_and_recovery() {
     assert_eq!(text(dir, "a"), "committed updated");
     let long_path = format!("{}/{}.txt", "path".repeat(28), "part".repeat(38));
     write(dir, &format!("template/{long_path}.j2"), "{{ missing }}");
-    assert!(!run(dir, BIN, &["render"]).status.success());
+    assert!(
+        !run(dir, BIN, &["render", "--cache-dir", "build/raplace"])
+            .status
+            .success()
+    );
     assert!(!dir.join(&long_path).exists());
     write(dir, ".env.local", "missing=present");
     let mut children: Vec<_> = (0..4)
         .map(|_| {
             Command::new(BIN)
-                .args(["render", "--jobs", "2"])
+                .args(["render", "--jobs", "2", "--cache-dir", "build/raplace"])
                 .current_dir(dir)
                 .spawn()
                 .unwrap()
@@ -105,6 +109,182 @@ fn archive_layers_edits_additions_removals_and_recovery() {
     assert_eq!(modified("b"), timestamp);
     let file = fs::File::open(archive()).unwrap();
     assert_eq!(tar::Archive::new(file).entries().unwrap().count(), 2);
+}
+
+#[test]
+fn cli_default_separates_linked_worktrees_and_outputs() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let project = base.join("primary");
+    fs::create_dir(&project).unwrap();
+    write(&project, "raplace.toml", "[value]\nlabel='primary'\n");
+    write(&project, "template/hello.j2", "{{ label }}");
+    success(run(&project, "git", &["init", "-q"]));
+    success(run(&project, "git", &["add", "."]));
+    success(run(
+        &project,
+        "git",
+        &[
+            "-c",
+            "user.name=Raplace",
+            "-c",
+            "user.email=raplace@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ));
+    success(run(
+        &project,
+        "git",
+        &["worktree", "add", "-q", "--detach", "../linked"],
+    ));
+    let linked = base.join("linked");
+    write(&linked, "raplace.toml", "[value]\nlabel='linked'\n");
+    fs::create_dir(linked.join("nested")).unwrap();
+    let render = |root: &Path, args: &[&str]| {
+        let mut command = Command::new(BIN);
+        command
+            .current_dir(root)
+            .env_remove("RAPLACE_CACHE_DIR")
+            .env_remove("RAPLACE_CACHE_FILE")
+            .env("HOME", base)
+            .env("TEMP", base)
+            .env("TMP", base)
+            .arg("render")
+            .args(args);
+        success(command.output().unwrap());
+    };
+    render(&project, &[]);
+    render(&linked.join("nested"), &[]);
+    render(&linked, &[]);
+    render(&linked, &["--output", "other"]);
+    assert_eq!(text(&project, "hello"), "primary");
+    assert_eq!(text(&linked, "hello"), "linked");
+    assert_eq!(text(&linked, "other/hello"), "linked");
+    let cache = base.join(if cfg!(windows) {
+        "raplace/cache"
+    } else {
+        ".cache/raplace"
+    });
+    let indexes: Vec<_> = fs::read_dir(cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("index.json"))
+        .collect();
+    assert_eq!(indexes.len(), 3);
+    assert!(indexes.iter().all(|path| path.is_file()));
+    assert!(!project.join("build").exists());
+}
+
+#[test]
+fn cache_overrides_and_named_archive_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(root, "raplace.toml", "");
+    write(root, "template/one.txt.j2", "one");
+    write(root, "template/two.txt.j2", "two");
+    let render = |args: &[&str], directory: &str, file: &str| {
+        Command::new(BIN)
+            .current_dir(root)
+            .env("RAPLACE_CACHE_DIR", directory)
+            .env("RAPLACE_CACHE_FILE", file)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    success(render(&["render"], "env-cache", ""));
+    assert!(root.join("env-cache/index.json").is_file());
+    assert!(
+        !render(&["render", "--cache", "old-cache"], "", "")
+            .status
+            .success()
+    );
+    assert!(!render(&["render"], "env-cache", "env.tar").status.success());
+    assert!(
+        !render(
+            &[
+                "--cache-dir",
+                "cli-cache",
+                "render",
+                "--cache-file",
+                "cli.tar"
+            ],
+            "",
+            "",
+        )
+        .status
+        .success()
+    );
+    success(render(
+        &["render", "--cache-dir", "cli-cache"],
+        "env-cache",
+        "env.tar",
+    ));
+    assert!(root.join("cli-cache/index.json").is_file());
+    assert!(!root.join("env.tar").exists());
+    success(render(&["render"], "", "env.tar"));
+    assert!(root.join("env.tar.raplace/index.json").is_file());
+
+    for (file, warn) in [
+        ("archive", true),
+        ("archive.tar.gz", true),
+        ("archive.TAR", false),
+    ] {
+        let result = render(&["render", "--cache-file", file], "", "");
+        let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+        success(result);
+        assert_eq!(
+            stderr.contains("should have a .tar extension"),
+            warn,
+            "{stderr}"
+        );
+        assert!(root.join(file).is_file());
+    }
+
+    let args = ["render", "--cache-file", "custom/archive.tar"];
+    let archive = root.join("custom/archive.tar");
+    let state = root.join("custom/archive.tar.raplace");
+    let entries = || {
+        tar::Archive::new(fs::File::open(&archive).unwrap())
+            .entries()
+            .unwrap()
+            .count()
+    };
+    success(render(&args, "unused", "unused.tar"));
+    assert_eq!(entries(), 2);
+    let other_output = [
+        "render",
+        "--cache-file",
+        "custom/archive.tar",
+        "--output",
+        "other",
+    ];
+    assert!(!render(&other_output, "", "").status.success());
+    assert_eq!(entries(), 2);
+    write(root, "template/one.txt.j2", "edited");
+    success(render(&args, "", ""));
+    assert_eq!(entries(), 3);
+    fs::remove_file(root.join("template/two.txt.j2")).unwrap();
+    success(render(&args, "", ""));
+    assert_eq!(entries(), 1);
+    assert!(!root.join("two.txt").exists());
+
+    for before_archive_rename in [true, false] {
+        fs::rename(state.join("index.json"), state.join("index.next")).unwrap();
+        if before_archive_rename {
+            fs::rename(&archive, state.join("archive.next")).unwrap();
+        }
+        success(render(&args, "", ""));
+        assert!(state.join("index.json").is_file());
+        assert!(!state.join("index.next").exists());
+        assert_eq!(entries(), 1);
+        assert_eq!(text(root, "one.txt"), "edited");
+    }
 }
 
 #[test]
@@ -176,6 +356,25 @@ raplace_publish_snapshots(${mode} GENERATED_DIR "${CMAKE_CURRENT_LIST_DIR}/rende
             .unwrap(),
     );
     assert_eq!(text(dir, "input.txt"), "project");
+    assert!(dir.join("build/templates/raplace/index.json").is_file());
+    success(
+        Command::new("cmake")
+            .current_dir(dir)
+            .arg(format!("-DRAPLACE_EXECUTABLE={BIN}"))
+            .args([
+                "-DSCOPE=web",
+                "-DRAPLACE_CACHE_FILE=script cache/custom.tar",
+                "-P",
+                "Raplace.cmake",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert!(dir.join("script cache/custom.tar").is_file());
+    assert_eq!(
+        text(dir, "build/templates/raplace/generated/input.txt"),
+        "project"
+    );
 
     write(
         dir,
@@ -207,6 +406,26 @@ endif()
     );
     assert_eq!(
         text(dir, "configured/raplace/generated/input.txt"),
+        "project"
+    );
+    assert!(dir.join("configured/raplace/index.json").is_file());
+    success(
+        Command::new("cmake")
+            .current_dir(dir)
+            .args(["-S", ".", "-B", "custom-configured"])
+            .args(["-DRAPLACE_CACHE_DIR=custom cache"])
+            .arg(format!("-DRAPLACE_EXECUTABLE={BIN}"))
+            .env("RAPLACE_CACHE_DIR", "unused env cache")
+            .env("RAPLACE_CACHE_FILE", "unused env archive.tar")
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        dir.join("custom-configured/custom cache/index.json")
+            .is_file()
+    );
+    assert_eq!(
+        text(dir, "custom-configured/raplace/generated/input.txt"),
         "project"
     );
 }

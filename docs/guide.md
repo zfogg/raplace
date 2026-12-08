@@ -52,7 +52,7 @@ export const unicodePalette = true;
 
 ```sh
 raplace render                           # Writes options.ts
-raplace render --output build/generated --cache build/raplace/generated
+raplace render --output build/generated --cache-dir build/raplace/generated
 raplace render --root ~/src/my-project
 ```
 
@@ -196,7 +196,7 @@ Here's what the commands look like for a disposable key when the scratch project
 
 ```sh
 raplace render --encoding=binary --config-file '~/.raplace/config.toml' \
-  --output "$scratch/generated" --cache "$scratch/cache"
+  --output "$scratch/generated" --cache-dir "$scratch/cache"
 gpg --homedir "$scratch/gnupg" --import "$scratch/generated/key.bin"
 gpg --homedir "$scratch/gnupg" --detach-sign "$scratch/message"
 gpg --homedir "$scratch/gnupg" --verify "$scratch/message.sig" "$scratch/message"
@@ -233,7 +233,7 @@ cmake -S . -B build -G Ninja
 cmake --build build
 raplace hook                              # Inspect the generated script
 raplace hook --install --config-dir .raplace --encoding=utf8 \
-  --output build/generated --cache build/raplace/cmake
+  --output build/generated --cache-dir build/raplace/cmake
 ```
 
 Here `my_consumer` is the target in your project that reads the generated file. CMake's `OUTPUTS` are relative to `OUTPUT_DIR`, which defaults to the current binary directory's `generated/`. Point your hook at the same output and cache directories if you want both to refresh the same files. Hooks run on commit, checkout, merge, and rewrite. They leave staging up to you.
@@ -296,7 +296,7 @@ cmake -DPACKAGE_DIR=deps/raplace -DCHECK=ON -P deps/raplace/cmake/Raplace.cmake
 
 ## See where the time goes
 
-On Windows I wanted to stop opening every template just to feed it back into a renderer. Raplace keeps a tarball and index in `build/raplace/` by default. It opens changed template sources, appends their contents to the archive, and reads the archive through a buffer. The render queue uses the same file ordering as config fragments. Outputs are replaced atomically, and a file whose bytes would stay the same keeps its timestamp, so Ninja can leave its consumers alone.
+On Windows I wanted to stop opening every template just to feed it back into a renderer. Raplace keeps a tarball and index in its [project-specific CLI cache](config-file-reference.md#cache-location). CMake keeps its cache under the build directory by default. Raplace opens changed template sources, appends their contents to the archive, and reads the archive through a buffer. The render queue uses the same file ordering as config fragments. Outputs are replaced atomically, and a file whose bytes would stay the same keeps its timestamp, so Ninja can leave its consumers alone.
 
 The default worker count is the number of available logical CPUs. When I'm building other things at the same time, I can turn the count down for a terminal session or a single render.
 

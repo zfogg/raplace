@@ -45,9 +45,9 @@ pub fn resolve(
     origins: &BTreeMap<String, PathBuf>,
     default_shell: Option<&Shell>,
     root: &Path,
-    cache: &Path,
+    cache: &crate::cache::Location,
 ) -> Result<BTreeMap<String, String>> {
-    let store_path = cache.join("commands.json");
+    let store_path = cache.directory.join("commands.json");
     let mut store: BTreeMap<String, Entry> = if commands.values().any(|spec| spec.cache) {
         match fs::read(&store_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
