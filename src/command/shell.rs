@@ -332,7 +332,7 @@ mod tests {
         let result = environment
             .select(Some(&chosen))
             .unwrap()
-            .command(&environment, root, "only-in-profile")
+            .command(&environment, root, "only-in-profile", None)
             .output()
             .unwrap();
         assert!(
