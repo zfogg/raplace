@@ -199,11 +199,8 @@ fn cache_overrides_and_named_archive_recovery() {
     };
     success(render(&["render"], "env-cache", ""));
     assert!(root.join("env-cache/index.json").is_file());
-    assert!(
-        !render(&["render", "--cache", "old-cache"], "", "")
-            .status
-            .success()
-    );
+    success(render(&["render", "--cache", "old-cache"], "", ""));
+    assert!(root.join("old-cache/index.json").is_file());
     assert!(!render(&["render"], "env-cache", "env.tar").status.success());
     assert!(
         !render(
@@ -408,7 +405,11 @@ endif()
         text(dir, "configured/raplace/generated/input.txt"),
         "project"
     );
-    assert!(dir.join("configured/raplace/index.json").is_file());
+    assert!(
+        fs::read_dir(dir.join("configured/raplace"))
+            .unwrap()
+            .any(|entry| entry.unwrap().path().join("index.json").is_file())
+    );
     success(
         Command::new("cmake")
             .current_dir(dir)
@@ -681,4 +682,80 @@ fn nested_config_limit_and_worker_count_preserve_layer_order() {
             .unwrap(),
     );
     assert_eq!(text(root, "result"), "local,top,one,two,six,seven");
+}
+
+#[test]
+fn safe_outputs_checked_content_and_partial_manifest() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(root, "raplace.toml", "[value]\nword='committed'\n");
+    write(root, ".env.local", "word=local\n");
+    write(root, "template/greeting.jinja", "old {{ word }}");
+    write(
+        root,
+        "template/result.j2",
+        "{% include 'template/greeting.jinja' %}",
+    );
+    write(root, "result", "handwritten");
+    let run_render = |extra: &[&str]| {
+        let mut args = vec!["render", "--cache-dir", "cache", "--project-only"];
+        args.extend_from_slice(extra);
+        run(root, BIN, &args)
+    };
+    let failure = run_render(&[]);
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("unowned output"));
+    assert_eq!(text(root, "result"), "handwritten");
+    success(run_render(&[
+        "--allow-overwrite",
+        "--manifest",
+        "inputs.json",
+    ]));
+    assert_eq!(text(root, "result"), "old committed");
+    assert!(!root.join("greeting.jinja").exists());
+    let manifest: serde_json::Value = serde_json::from_str(&text(root, "inputs.json")).unwrap();
+    assert!(
+        manifest["inputs"].as_array().unwrap().iter().any(|value| {
+            value.as_str().unwrap().replace('\\', "/") == "template/greeting.jinja"
+        })
+    );
+    success(run_render(&["--check"]));
+    write(root, "template/greeting.jinja", "new {{ word }}");
+    assert!(!run_render(&["--check"]).status.success());
+    assert_eq!(text(root, "result"), "old committed");
+    success(run_render(&[]));
+    assert_eq!(text(root, "result"), "new committed");
+
+    let template = root.join("template/result.j2");
+    write(root, "template/result.j2", "ONE");
+    success(run_render(&[]));
+    let timestamp = fs::metadata(&template).unwrap().modified().unwrap();
+    write(root, "template/result.j2", "TWO");
+    fs::File::options()
+        .write(true)
+        .open(template)
+        .unwrap()
+        .set_modified(timestamp)
+        .unwrap();
+    success(run_render(&["--verify-content"]));
+    assert_eq!(text(root, "result"), "TWO");
+}
+
+#[test]
+fn staged_check_uses_the_index() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    success(run(root, "git", &["init"]));
+    write(root, "raplace.toml", "[value]\nword='first'\n");
+    write(root, "template/result.j2", "{{ word }}");
+    write(root, "result", "first");
+    success(run(root, "git", &["add", "."]));
+    write(root, "result", "unstaged");
+    success(run(root, BIN, &["hook", "--check-staged"]));
+    success(run(root, "git", &["add", "result"]));
+    write(root, "result", "first");
+    assert!(!run(root, BIN, &["hook", "--check-staged"]).status.success());
 }

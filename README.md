@@ -32,6 +32,12 @@ The [template language reference](docs/template-language-reference.md) covers Mi
 | `--no-project` | Skip project discovery and use only user and system config. At least one template value must come from those files. Leave out `--config-file` and `--config-dir` in this mode. |
 | `--env FILE` | Add a dotenv override after the configured files. Repeat it to add more layers. |
 | `--output DIR` | Write generated files under this directory. Relative paths start at the project root, which is also the default output directory. |
+| `--project-only` | Use project configuration and dotenv files named with `--env`. |
+| `--verify-content` | Compare file bytes even when timestamps match. |
+| `--refresh-commands` | Run cached commands again and replace their results. |
+| `--check` | Report stale, missing, or obsolete generated files. |
+| `--allow-overwrite` | Replace files the render cache does not own. |
+| `--manifest FILE` | Write the known input and output paths as JSON. |
 | `--cache-dir DIR` | Keep the archive and its state in this directory. `RAPLACE_CACHE_DIR` supplies the directory when neither cache flag is given. |
 | `--cache-file FILE` | Use this exact tar archive path and keep state in the adjacent `FILE.raplace/` directory. `RAPLACE_CACHE_FILE` supplies the path when neither cache flag is given. |
 | `--encoding utf8` | Render UTF-8 source and output. This is the default. |
@@ -183,17 +189,17 @@ target_include_directories(app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 CMake renders it at configure time and refreshes it before the targets that need it build. List the generated files those targets depend on in `OUTPUTS`. When the bytes come out the same, Raplace leaves the file alone, so Ninja has no reason to rebuild everything that includes it.
 
-Run `raplace hook --install` to refresh generated files on commit, checkout, merge, and rewrite. The hooks leave staging up to you. If you already have hooks, `raplace hook` prints the script so you can borrow the render command. To have Git and CMake update the same files, point them at the same output and cache directories. For the CMake example above with a build directory named `build`, use `raplace hook --install --output build/generated --cache-dir build/raplace/cmake`.
+Run `raplace hook --install` to refresh generated files on commit, checkout, merge, and rewrite. The hooks leave staging up to you. If you already have hooks, `raplace hook` prints the script so you can borrow the render command. To have Git and CMake update the same files, point them at the same output and cache directories. Use an explicit `CACHE_DIR` in CMake when sharing its cache with a hook. Use `raplace hook --install --check-staged` to check tracked snapshots from the Git index.
 
 ## The tarball is because of Windows
 
 Opening thousands of little files on NTFS gets old. I wanted to pay for opening the templates once, then get back to editing and building. The first run writes an index and an uncompressed tarball. After that, Raplace checks file metadata and opens the templates that changed. It appends their new contents to the tarball and reads the byte ranges it needs for the current render. It compacts the archive when templates are removed or old versions pile up. Raplace uses every available logical CPU by default. Set `RAPLACE_JOBS` to a positive worker count if you want to give the rest of your build some room. `--jobs` overrides it for a single invocation.
 
-The CLI defaults to `~/.cache/raplace/` on Unix and `<user temp>/raplace/cache/` on Windows, with a separate cache for each detected project root and output directory. Linked Git worktrees get separate caches. CMake defaults to `<build>/raplace/`. See [cache settings](docs/config-file-reference.md#cache-location) for relative paths and override precedence.
+The CLI defaults to `~/.cache/raplace/` on Unix and `<user temp>/raplace/cache/` on Windows, with a separate cache for each detected project root and output directory. Linked Git worktrees get separate caches. CMake puts each source and output pair in its own cache under `<build>/raplace/`. See [cache settings](docs/config-file-reference.md#cache-location) for relative paths and override precedence.
 
 Raplace keeps the archive reads in disk order, then sorts the render queue with the same function it uses for config fragments. Templates use repository-relative paths with `/` separators as their hash input. The queue order is repeatable across machines. Workers finish whenever they’re done.
 
-If you restore template contents while preserving their old timestamps on Windows, clear the cache before rendering again.
+Use `--verify-content` after restoring cached artifacts or files that may have kept their timestamps.
 
 In one Windows run with 1,600 little templates, the debug binary took 1.96 seconds on the first run, 0.14 seconds on a warm run, and 0.17 seconds after editing one template. That edit added 1 KiB to the tarball. That's the workflow I wanted. Change a line, hit build, get back to what I was doing.
 

@@ -48,7 +48,7 @@ fn fixtures_pin_config_order_and_main_precedence() -> Result<()> {
             .collect();
         assert_eq!(filenames, expected, "{scenario}");
         let context = load(&root, None, None)?
-            .context(&root, &[], None, &cache(&root))?
+            .context(&root, &[], None, &cache(&root), Default::default())?
             .text;
         assert_eq!(context["choice"], winner, "{scenario}");
         if scenario == "order" {
@@ -80,7 +80,13 @@ fn home_fixture_loads_after_the_project_and_can_be_selected_explicitly() -> Resu
         let config = Config::read(&paths)?;
         assert_eq!(
             config
-                .context(empty.path(), &[], None, &cache(empty.path()))?
+                .context(
+                    empty.path(),
+                    &[],
+                    None,
+                    &cache(empty.path()),
+                    Default::default()
+                )?
                 .text["choice"],
             "home"
         );
@@ -97,7 +103,13 @@ fn home_fixture_loads_after_the_project_and_can_be_selected_explicitly() -> Resu
     let local = Config::read(&paths)?;
     assert_eq!(
         local
-            .context(empty.path(), &[], None, &cache(empty.path()))?
+            .context(
+                empty.path(),
+                &[],
+                None,
+                &cache(empty.path()),
+                Default::default()
+            )?
             .text["choice"],
         "home"
     );
@@ -149,7 +161,13 @@ fn platform_layers(variables: &[(&str, &str)], user: &[&str], system: &[&str]) -
         )?;
         assert_eq!(paths, expected);
         let values = Config::read(&paths)?
-            .context(&project, &[], Some(&home), &cache(&project))?
+            .context(
+                &project,
+                &[],
+                Some(&home),
+                &cache(&project),
+                Default::default(),
+            )?
             .text;
         assert_eq!(values["latest"], expected.len() - 1);
         assert!((0..expected.len()).all(|index| values[&format!("layer_{index}")] == true));
@@ -222,7 +240,7 @@ fn local_import_configuration_replaces_the_full_import() -> Result<()> {
         "[import]\nkey = { base64 = '/w==' }\n",
     )?;
     let config = load(root, None, None)?;
-    let values = config.context(root, &[], None, &cache(root))?;
+    let values = config.context(root, &[], None, &cache(root), Default::default())?;
     assert_eq!(values.binary["key"], [0xff]);
     assert!(values.text.is_empty());
     Ok(())
@@ -238,14 +256,14 @@ fn explicit_file_and_default_discovery() -> Result<()> {
     fs::write(root.join("other.toml"), "[value]\nname = 'other'\n")?;
     assert_eq!(
         load(root, None, None)?
-            .context(root, &[], None, &cache(root))?
+            .context(root, &[], None, &cache(root), Default::default())?
             .text,
         *json!({"name": "site"}).as_object().unwrap()
     );
     for file in [PathBuf::from("other.toml"), root.join("other.toml")] {
         assert_eq!(
             load(root, Some(&file), None)?
-                .context(root, &[], None, &cache(root))?
+                .context(root, &[], None, &cache(root), Default::default())?
                 .text,
             *json!({"name": "other"}).as_object().unwrap()
         );
@@ -285,13 +303,15 @@ fn fragments_merge_in_order_and_preserve_repository_relative_imports() -> Result
             .collect::<Vec<_>>(),
         [Path::new("two"), Path::new("one")]
     );
-    let context = config.context(root, &[], None, &cache(root))?.text;
+    let context = config
+        .context(root, &[], None, &cache(root), Default::default())?
+        .text;
     assert_eq!(
         Value::Object(context),
         json!({"group": {"choice": "first", "extra": true}, "certificate": "one\ntwo\n", "ENV_VALUE": "local"})
     );
     let both = load(root, Some(Path::new("raplace.toml")), dir)?
-        .context(root, &[], None, &cache(root))?
+        .context(root, &[], None, &cache(root), Default::default())?
         .text;
     assert_eq!(both["base"], true);
     assert_eq!(
@@ -349,7 +369,7 @@ fn starter_prints_and_creates_a_valid_toml_file() -> Result<()> {
     assert!(output.is_empty() && prompt.is_empty());
     assert_eq!(
         load(root, Some(&path), None)?
-            .context(root, &[], None, &cache(root))?
+            .context(root, &[], None, &cache(root), Default::default())?
             .text,
         *json!({"project": "example"}).as_object().unwrap()
     );

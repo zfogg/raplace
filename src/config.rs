@@ -127,6 +127,8 @@ pub struct Config {
     shell: Option<Shell>,
     #[serde(skip)]
     command_origins: BTreeMap<String, PathBuf>,
+    #[serde(skip)]
+    input_files: Vec<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -219,6 +221,7 @@ impl Values {
 
     pub fn digest(&self, encoding: Encoding) -> Result<String> {
         let mut hash = blake3::Hasher::new();
+        hash.update(concat!("Raplace renderer 2 / ", env!("CARGO_PKG_VERSION"), "\0").as_bytes());
         hash.update(encoding.name().as_bytes());
         hash.update(&serde_json::to_vec(&self.text)?);
         hash.update(&(self.structured.len() as u64).to_le_bytes());
@@ -318,6 +321,11 @@ struct Source {
 
 pub struct Sources(Vec<Source>);
 
+pub struct SourcePlan {
+    pub outputs: BTreeMap<PathBuf, PathBuf>,
+    pub includes: Vec<PathBuf>,
+}
+
 fn sources() -> Vec<Source> {
     vec![Source {
         root: "template".into(),
@@ -347,6 +355,34 @@ pub fn text(path: &Path) -> Result<String> {
 }
 
 impl Config {
+    pub fn input_files(
+        &self,
+        root: &Path,
+        overlay: &[PathBuf],
+        home: Option<&Path>,
+    ) -> Result<Vec<PathBuf>> {
+        let mut paths = self.input_files.clone();
+        paths.extend(self.data.values().map(|path| root.join(path)));
+        paths.extend(self.env.iter().chain(overlay).map(|path| root.join(path)));
+        for import in self.import.values() {
+            let path = match import {
+                Import::Text(path) => Some(path),
+                Import::File(file) => Some(&file.path),
+                Import::Inline(_) => None,
+            };
+            if let Some(path) = path {
+                let path = if let Ok(tail) = path.strip_prefix("~") {
+                    home.context("cannot resolve import without home directory")?
+                        .join(tail)
+                } else {
+                    root.join(path)
+                };
+                paths.push(path);
+            }
+        }
+        Ok(paths)
+    }
+
     pub fn take_sources(&mut self) -> Sources {
         Sources(std::mem::take(&mut self.template))
     }
@@ -386,6 +422,7 @@ impl Config {
             home,
             layout::Discovery {
                 no_project: cli.no_project,
+                project_only: cli.project_only,
                 recur_limit: cli.config_dir_recur_limit,
             },
             |from, to| {
@@ -397,7 +434,12 @@ impl Config {
                 )
             },
         )?;
-        Self::read(&paths)
+        let mut config = Self::read(&paths)?;
+        config.input_files = paths;
+        if cli.project_only {
+            config.env.clear();
+        }
+        Ok(config)
     }
 
     fn read(paths: &[PathBuf]) -> Result<Self> {
@@ -431,6 +473,7 @@ impl Config {
         overlay: &[PathBuf],
         home: Option<&Path>,
         cache: &crate::cache::Location,
+        command_options: command::Options,
     ) -> Result<Values> {
         let mut values = self.value;
         let mut structured = BTreeMap::new();
@@ -483,6 +526,7 @@ impl Config {
             self.shell.as_ref(),
             root,
             cache,
+            command_options,
         )? {
             structured.remove(&key);
             binary.remove(&key);
@@ -525,7 +569,7 @@ impl Sources {
         root: &Path,
         cache: &crate::cache::Location,
         output: &Path,
-    ) -> Result<BTreeMap<PathBuf, PathBuf>> {
+    ) -> Result<SourcePlan> {
         let groups: Result<Vec<_>> = self
             .0
             .par_iter()
@@ -569,6 +613,10 @@ impl Sources {
                         continue;
                     }
                     let path = entry.path();
+                    if path.extension().is_some_and(|ext| ext == "jinja") {
+                        files.push((path.strip_prefix(root)?.to_owned(), None));
+                        continue;
+                    }
                     if path.extension().is_none_or(|ext| ext != "j2") {
                         continue;
                     }
@@ -580,14 +628,19 @@ impl Sources {
                     {
                         bail!("invalid template output for {}", path.display());
                     }
-                    files.push((path.strip_prefix(root)?.to_owned(), target));
+                    files.push((path.strip_prefix(root)?.to_owned(), Some(target)));
                 }
                 Ok(files)
             })
             .collect();
         let mut targets = BTreeMap::new();
         let mut inputs = BTreeMap::new();
+        let mut includes = std::collections::BTreeSet::new();
         for (input, target) in groups?.into_iter().flatten() {
+            let Some(target) = target else {
+                includes.insert(input);
+                continue;
+            };
             let target: PathBuf = target
                 .components()
                 .filter(|p| !matches!(p, Component::CurDir))
@@ -619,6 +672,9 @@ impl Sources {
                 }
             }
         }
-        Ok(inputs)
+        Ok(SourcePlan {
+            outputs: inputs,
+            includes: includes.into_iter().collect(),
+        })
     }
 }

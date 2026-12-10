@@ -23,6 +23,8 @@ pub struct Spec {
     #[serde(default)]
     watch: Vec<String>,
     #[serde(default)]
+    watch_env: Vec<String>,
+    #[serde(default)]
     trim: bool,
 }
 
@@ -40,12 +42,20 @@ struct Entry {
     stdout: String,
 }
 
+#[derive(Default)]
+pub struct Options {
+    pub refresh: bool,
+    pub project_only: bool,
+    pub verify_content: bool,
+}
+
 pub fn resolve(
     commands: BTreeMap<String, Spec>,
     origins: &BTreeMap<String, PathBuf>,
     default_shell: Option<&Shell>,
     root: &Path,
     cache: &crate::cache::Location,
+    options: Options,
 ) -> Result<BTreeMap<String, String>> {
     let store_path = cache.directory.join("commands.json");
     let mut store: BTreeMap<String, Entry> = if commands.values().any(|spec| spec.cache) {
@@ -60,7 +70,8 @@ pub fn resolve(
         BTreeMap::new()
     };
     let mut changed = false;
-    let environment = Environment::default();
+    let environment = Environment::new(options.project_only);
+    let mut executables = BTreeMap::new();
     let values = commands
         .into_iter()
         .map(|(key, spec)| {
@@ -79,31 +90,71 @@ pub fn resolve(
                     }
                 };
                 if !spec.cache {
-                    return spec.execute(root, &environment, shell.as_ref());
+                    return spec.execute(root, &environment, shell.as_ref(), None);
                 }
                 let base = origin
                     .parent()
                     .context("configuration path has no parent directory")?;
-                let inputs = watch::snapshot(base, &spec.watch, cache)?;
+                let inputs = watch::snapshot(base, &spec.watch, cache, options.verify_content)?;
                 let mut identity = blake3::Hasher::new();
-                identity.update(b"Raplace command cache v2\0");
+                identity.update(b"Raplace command cache v3\0");
                 for path in [root, origin] {
                     let bytes = path.as_os_str().as_encoded_bytes();
                     identity.update(&(bytes.len() as u64).to_le_bytes());
                     identity.update(bytes);
                 }
                 identity.update(&serde_json::to_vec(&spec)?);
-                if let Some(shell) = &shell {
-                    shell.hash(&mut identity)?;
+                let program = match (&spec.run, &shell) {
+                    (Run::Argv(args), _) => {
+                        Path::new(args.first().context("run must include an executable")?)
+                    }
+                    (_, Some(shell)) => {
+                        shell.hash(&mut identity)?;
+                        shell.program()
+                    }
+                    _ => unreachable!("shell scripts have a selected shell"),
+                };
+                let executable = environment.resolve(root, program)?;
+                let digest = match executables.get(&executable) {
+                    Some(digest) => *digest,
+                    None => {
+                        let digest = blake3::hash(&fs::read(&executable).with_context(|| {
+                            format!("reading executable {}", executable.display())
+                        })?);
+                        executables.insert(executable.clone(), digest);
+                        digest
+                    }
+                };
+                let bytes = executable.as_os_str().as_encoded_bytes();
+                identity.update(&(bytes.len() as u64).to_le_bytes());
+                identity.update(bytes);
+                identity.update(digest.as_bytes());
+                for name in &spec.watch_env {
+                    ensure!(
+                        !name.is_empty() && !name.contains(['=', '\0']),
+                        "invalid watched environment name"
+                    );
+                    match std::env::var_os(name) {
+                        Some(value) => {
+                            identity.update(&[1]);
+                            let bytes = value.as_encoded_bytes();
+                            identity.update(&(bytes.len() as u64).to_le_bytes());
+                            identity.update(bytes);
+                        }
+                        None => {
+                            identity.update(&[0]);
+                        }
+                    }
                 }
                 let identity = identity.finalize().to_hex().to_string();
-                if let Some(entry) = store.get(&key)
+                if !options.refresh
+                    && let Some(entry) = store.get(&key)
                     && entry.spec == identity
                     && entry.inputs == inputs
                 {
                     return Ok(entry.stdout.clone());
                 }
-                let stdout = spec.execute(root, &environment, shell.as_ref())?;
+                let stdout = spec.execute(root, &environment, shell.as_ref(), Some(&executable))?;
                 store.insert(
                     key.clone(),
                     Entry {
@@ -132,6 +183,7 @@ impl Spec {
         root: &Path,
         environment: &Environment,
         shell: Option<&Invocation>,
+        executable: Option<&Path>,
     ) -> Result<String> {
         let mut command = match &self.run {
             Run::Shell(script) => {
@@ -139,16 +191,20 @@ impl Spec {
                     !script.trim().is_empty(),
                     "run must contain a shell command"
                 );
-                shell
-                    .context("no shell selected for run")?
-                    .command(environment, root, script)
+                shell.context("no shell selected for run")?.command(
+                    environment,
+                    root,
+                    script,
+                    executable,
+                )
             }
             Run::Argv(arguments) => {
                 let (program, args) = arguments
                     .split_first()
                     .context("run must include an executable")?;
                 ensure!(!program.is_empty(), "run executable must not be empty");
-                let mut command = environment.command(root, Path::new(program));
+                let mut command =
+                    environment.command(root, executable.unwrap_or_else(|| Path::new(program)));
                 command.args(args);
                 command
             }

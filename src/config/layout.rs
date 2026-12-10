@@ -13,6 +13,7 @@ const MAIN: &str = "config.toml";
 
 pub(super) struct Discovery {
     pub no_project: bool,
+    pub project_only: bool,
     pub recur_limit: usize,
 }
 
@@ -21,6 +22,7 @@ impl Default for Discovery {
     fn default() -> Self {
         Self {
             no_project: false,
+            project_only: false,
             recur_limit: super::DEFAULT_RECUR_LIMIT,
         }
     }
@@ -116,6 +118,7 @@ pub(super) fn paths_with_locations(
 ) -> Result<Vec<PathBuf>> {
     let Discovery {
         no_project,
+        project_only,
         recur_limit,
     } = discovery;
     let file = file.map(|path| resolve(root, home, path)).transpose()?;
@@ -191,15 +194,17 @@ pub(super) fn paths_with_locations(
         }
         result.extend(paths);
     }
-    if let Some(home) = home {
+    if !project_only && let Some(home) = home {
         let file = home.join(".config/raplace/config.toml");
         result.extend(external_group(&file, recur_limit)?);
         if present(&home.join(DIRECTORY))? {
             result.extend(project_paths(home, true, recur_limit, &mut confirm)?);
         }
     }
-    for path in locations.user.iter().chain(&locations.system) {
-        result.extend(external_group(path, recur_limit)?);
+    if !project_only {
+        for path in locations.user.iter().chain(&locations.system) {
+            result.extend(external_group(path, recur_limit)?);
+        }
     }
     if result.is_empty() {
         if no_project {

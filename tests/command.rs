@@ -485,3 +485,48 @@ fn argv_rejects_a_per_command_shell() {
         String::from_utf8_lossy(&failed.stderr).contains("shell only applies when run is a string")
     );
 }
+
+#[test]
+fn watched_environment_and_manual_refresh() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let script = if cfg!(windows) {
+        "echo %RAPLACE_TEST_VALUE%"
+    } else {
+        "printf %s \"$RAPLACE_TEST_VALUE\""
+    };
+    write(
+        root,
+        "raplace.toml",
+        &format!(
+            "[command]\nvalue = {{ run = {}, cache = true, trim = true, watch_env = [\"RAPLACE_TEST_VALUE\"] }}\n",
+            serde_json::to_string(script).unwrap()
+        ),
+    );
+    write(root, "template/value.j2", "{{ value }}");
+    let render = |value: &str, opts: &[&str]| {
+        success(
+            cli(root)
+                .env("RAPLACE_TEST_VALUE", value)
+                .args(opts)
+                .output()
+                .unwrap(),
+        );
+    };
+    render("first", &[]);
+    assert_eq!(fs::read_to_string(root.join("value")).unwrap(), "first");
+    render("second", &[]);
+    assert_eq!(fs::read_to_string(root.join("value")).unwrap(), "second");
+    let index = root.join("build/raplace/commands.json");
+    let marker = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&index)
+        .unwrap()
+        .set_modified(marker)
+        .unwrap();
+    render("second", &[]);
+    assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), marker);
+    render("second", &["--refresh-commands"]);
+    assert_ne!(fs::metadata(&index).unwrap().modified().unwrap(), marker);
+}

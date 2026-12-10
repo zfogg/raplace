@@ -24,7 +24,7 @@ Raplace renders templates with [MiniJinja](https://github.com/mitsuhiko/minijinj
 
 The usual MiniJinja expression rules apply to arithmetic, comparisons, logic, tests such as `value is defined`, and concatenation with `~`. Values come from the [configuration and dotenv layers](config-file-reference.md#merge-and-override-rules). A missing value is an error when used. Use `is defined` or `default` to handle optional values deliberately.
 
-Raplace uses standard Jinja delimiters, preserves a trailing newline, and leaves output unescaped by default. For JSON and TypeScript string literals, choose `tojson` explicitly. Each source renders independently. Raplace supplies no template loader, so file-based `include`, `extends`, and `import` cannot load neighboring files. File inputs belong in the [config's data and import tables](config-file-reference.md#data).
+Raplace uses standard Jinja delimiters, preserves a trailing newline, and leaves output unescaped by default. For JSON and TypeScript string literals, choose `tojson` explicitly. Use `include`, `extends`, and `import` with `.jinja` partials inside configured template roots. Use project-relative names such as `{% include "template/shared/banner.jinja" %}`. Partials do not produce output files. Editing or removing a partial invalidates renders. Load data through the [data and import tables](config-file-reference.md#data).
 
 ## What Raplace adds
 

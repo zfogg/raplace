@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -27,6 +27,7 @@ pub struct Invocation {
 
 #[derive(Default)]
 pub struct Environment {
+    project_only: bool,
     #[cfg(unix)]
     account: std::cell::OnceCell<Option<PathBuf>>,
     #[cfg(unix)]
@@ -34,10 +35,25 @@ pub struct Environment {
 }
 
 impl Environment {
+    pub fn new(project_only: bool) -> Self {
+        Self {
+            project_only,
+            ..Self::default()
+        }
+    }
+
     pub fn select(&self, configured: Option<&Shell>) -> Result<Invocation> {
         let (program, args) = match configured {
             Some(Shell::Program(program)) => (program.clone(), None),
             Some(Shell::Options(options)) => (options.program.clone(), options.args.clone()),
+            None if self.project_only => (
+                if cfg!(windows) {
+                    PathBuf::from("cmd.exe")
+                } else {
+                    PathBuf::from("/bin/sh")
+                },
+                None,
+            ),
             None => (
                 variable("SHELL").unwrap_or_else(|| self.platform_shell()),
                 None,
@@ -60,6 +76,58 @@ impl Environment {
         Ok(Invocation { program, args })
     }
 
+    pub fn resolve(&self, root: &Path, program: &Path) -> Result<PathBuf> {
+        let candidates = if program.is_absolute() || program.components().count() > 1 {
+            vec![root.join(program)]
+        } else {
+            let command = self.command(root, program);
+            let path = command
+                .get_envs()
+                .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+                .and_then(|(_, value)| value.map(ToOwned::to_owned))
+                .or_else(|| env::var_os("PATH"))
+                .unwrap_or_default();
+            let mut directories = Vec::new();
+            #[cfg(windows)]
+            {
+                if let Ok(exe) = env::current_exe()
+                    && let Some(parent) = exe.parent()
+                {
+                    directories.push(parent.to_owned());
+                }
+                directories.push(root.to_owned());
+                if let Some(windows) = env::var_os("SystemRoot").map(PathBuf::from) {
+                    directories.push(windows.join("System32"));
+                    directories.push(windows);
+                }
+            }
+            directories.extend(env::split_paths(&path));
+            directories
+                .into_iter()
+                .map(|dir| root.join(dir).join(program))
+                .collect()
+        };
+        for candidate in candidates {
+            #[cfg(windows)]
+            let candidate = if program.extension().is_none() {
+                candidate.with_extension("exe")
+            } else {
+                candidate
+            };
+            if candidate.is_file() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if candidate.metadata()?.permissions().mode() & 0o111 == 0 {
+                        continue;
+                    }
+                }
+                return Ok(candidate.canonicalize()?);
+            }
+        }
+        None.with_context(|| format!("locating executable {}", program.display()))
+    }
+
     pub fn command(&self, root: &Path, program: &Path) -> Command {
         // Explicit relative paths use the same root as the script's working directory.
         let mut command = if program.is_relative() && program.components().count() > 1 {
@@ -69,11 +137,13 @@ impl Environment {
         };
         command.current_dir(root);
         #[cfg(unix)]
-        if let Some(path) = self.path.get_or_init(|| {
-            self.account_shell()
-                .and_then(login_path)
-                .or_else(|| env::var_os("PATH"))
-        }) {
+        if !self.project_only
+            && let Some(path) = self.path.get_or_init(|| {
+                self.account_shell()
+                    .and_then(login_path)
+                    .or_else(|| env::var_os("PATH"))
+            })
+        {
             command.env("PATH", path);
         }
         command
@@ -103,8 +173,18 @@ impl Environment {
 }
 
 impl Invocation {
-    pub fn command(&self, environment: &Environment, root: &Path, script: &str) -> Command {
-        let mut command = environment.command(root, &self.program);
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    pub fn command(
+        &self,
+        environment: &Environment,
+        root: &Path,
+        script: &str,
+        executable: Option<&Path>,
+    ) -> Command {
+        let mut command = environment.command(root, executable.unwrap_or(&self.program));
         command.args(&self.args);
         #[cfg(windows)]
         if stem_is(&self.program, "cmd") {

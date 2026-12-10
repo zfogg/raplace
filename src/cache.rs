@@ -160,6 +160,9 @@ pub struct Stamp {
     modified: SystemTime,
     #[cfg(unix)]
     changed: (i64, i64),
+    #[cfg(unix)]
+    #[serde(default)]
+    pub execute_mode: u32,
 }
 
 impl Stamp {
@@ -185,6 +188,8 @@ impl Stamp {
             modified: meta.modified()?,
             #[cfg(unix)]
             changed: (meta.ctime(), meta.ctime_nsec()),
+            #[cfg(unix)]
+            execute_mode: meta.mode() & 0o100,
         }))
     }
 }
@@ -192,6 +197,8 @@ impl Stamp {
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Entry {
     pub input: Stamp,
+    #[serde(default)]
+    pub source_digest: Option<[u8; 32]>,
     pub target: PathBuf,
     pub output: Option<Stamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -276,6 +283,7 @@ impl<'a> Cache<'a> {
         root: &Path,
         destination: &Path,
         sources: BTreeMap<PathBuf, PathBuf>,
+        verify_content: bool,
     ) -> Result<Index> {
         let mut archive = if self.index.archive.is_empty() {
             None
@@ -299,17 +307,22 @@ impl<'a> Cache<'a> {
                 let stamp = Stamp::read(&full)?
                     .with_context(|| format!("template disappeared: {}", path.display()))?;
                 let old = self.index.entries.get(&path);
-                let (offset, bytes) = match old.filter(|entry| existing && entry.input == stamp) {
-                    Some(entry) => (entry.offset, None),
-                    None => {
-                        let bytes = fs::read(&full)
-                            .with_context(|| format!("reading {}", path.display()))?;
-                        if Stamp::read(&full)?.as_ref() != Some(&stamp) {
-                            bail!("template changed while reading: {}", path.display());
+                let (offset, bytes, source_digest) =
+                    match old.filter(|entry| !verify_content && existing && entry.input == stamp) {
+                        Some(entry) => (entry.offset, None, entry.source_digest),
+                        None => {
+                            let bytes = fs::read(&full)
+                                .with_context(|| format!("reading {}", path.display()))?;
+                            if Stamp::read(&full)?.as_ref() != Some(&stamp) {
+                                bail!("template changed while reading: {}", path.display());
+                            }
+                            let digest = Some(*blake3::hash(&bytes).as_bytes());
+                            match old.filter(|entry| existing && entry.source_digest == digest) {
+                                Some(entry) => (entry.offset, None, digest),
+                                None => (0, Some(bytes), digest),
+                            }
                         }
-                        (0, Some(bytes))
-                    }
-                };
+                    };
                 let previous = old.filter(|entry| entry.target == target);
                 let output = previous.and_then(|entry| entry.output.clone());
                 let rendered = previous.and_then(|entry| entry.rendered);
@@ -317,6 +330,7 @@ impl<'a> Cache<'a> {
                     path,
                     Entry {
                         input: stamp,
+                        source_digest,
                         target,
                         output,
                         rendered,

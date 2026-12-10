@@ -24,8 +24,18 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(not(windows))]
 fn write_in(dir: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    write_with_mode(dir, path, bytes, None)
+}
+
+#[cfg(not(windows))]
+fn write_with_mode(dir: &Path, path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(bytes)?;
+    if let Some(mode) = mode {
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(mode))?;
+    }
     file.persist(path)
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(())
@@ -56,7 +66,7 @@ pub fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     write(path, bytes)
 }
 
-pub(crate) fn environment(encoding: crate::encoding::Encoding) -> Environment<'static> {
+pub(crate) fn environment<'a>(encoding: crate::encoding::Encoding) -> Environment<'a> {
     let mut engine = Environment::new();
     engine.set_auto_escape_callback(|_| AutoEscape::None);
     engine.set_undefined_behavior(UndefinedBehavior::Strict);
@@ -105,12 +115,12 @@ struct Rendered<'a> {
 type Published = (PathBuf, Option<Stamp>, [u8; 32]);
 
 impl Rendered<'_> {
-    fn publish(&self) -> Result<Published> {
+    fn matches(&self, verify: bool) -> bool {
         let digest = *blake3::hash(&self.bytes).as_bytes();
-        let same = match self
+        match self
             .entry
             .rendered
-            .filter(|_| self.stamp.is_some() && self.stamp == self.entry.output)
+            .filter(|_| !verify && self.stamp.is_some() && self.stamp == self.entry.output)
         {
             Some(previous) => previous == digest,
             None => {
@@ -119,21 +129,42 @@ impl Rendered<'_> {
                     .is_some_and(|stamp| stamp.size() == self.bytes.len() as u64)
                     && fs::read(&self.path).is_ok_and(|existing| existing == self.bytes)
             }
-        };
-        if !same {
+        }
+    }
+
+    fn publish(&self, verify: bool) -> Result<Published> {
+        if !self.matches(verify) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let dir = self.path.parent().unwrap();
+                if !self.parent_exists {
+                    fs::create_dir_all(dir)?;
+                }
+                let existing = fs::metadata(&self.path).ok();
+                let mode = existing.map_or(0o600 | self.entry.input.execute_mode, |metadata| {
+                    metadata.permissions().mode() & 0o777
+                });
+                write_with_mode(dir, &self.path, &self.bytes, Some(mode))?;
+            }
+            #[cfg(not(unix))]
             if self.parent_exists {
                 write_in(self.path.parent().unwrap(), &self.path, &self.bytes)?;
             } else {
                 write(&self.path, &self.bytes)?;
             }
         }
-        Ok((self.source.clone(), Stamp::read(&self.path)?, digest))
+        Ok((
+            self.source.clone(),
+            Stamp::read(&self.path)?,
+            *blake3::hash(&self.bytes).as_bytes(),
+        ))
     }
 }
 
-fn publish_all(rendered: &[Rendered<'_>]) -> Result<Vec<Published>> {
+fn publish_all(rendered: &[Rendered<'_>], verify: bool) -> Result<Vec<Published>> {
     if !cfg!(target_os = "linux") {
-        return rendered.par_iter().map(Rendered::publish).collect();
+        return rendered.par_iter().map(|job| job.publish(verify)).collect();
     }
     // Linux serializes directory changes. Limit the number of workers renaming
     // into a single directory while keeping unrelated directories independent.
@@ -150,7 +181,7 @@ fn publish_all(rendered: &[Rendered<'_>]) -> Result<Vec<Published>> {
         .collect::<Vec<_>>();
     let results: Result<Vec<Vec<_>>> = lanes
         .into_par_iter()
-        .map(|jobs| jobs.iter().map(|job| job.publish()).collect())
+        .map(|jobs| jobs.iter().map(|job| job.publish(verify)).collect())
         .collect();
     Ok(results?.into_iter().flatten().collect())
 }
@@ -166,14 +197,29 @@ pub fn run(cli: &Cli) -> Result<()> {
         &mut std::io::stderr().lock(),
     )?;
     let sources = config.take_sources();
+    let input_files = if cli.manifest.is_some() {
+        config.input_files(&root, &cli.env, home.as_deref())?
+    } else {
+        Vec::new()
+    };
     let output = root.join(&cli.output);
     fs::create_dir_all(&output)?;
     let output = output.canonicalize()?;
     let location = cache::Location::resolve(cli, &root, &output, home.as_deref())?;
     let cache = Cache::open(&location, &root, &output)?;
-    let (context, index) = rayon::join(
+    let (context, sources) = rayon::join(
         || {
-            let context = config.context(&root, &cli.env, home.as_deref(), &location)?;
+            let context = config.context(
+                &root,
+                &cli.env,
+                home.as_deref(),
+                &location,
+                crate::command::Options {
+                    refresh: cli.refresh_commands,
+                    project_only: cli.project_only,
+                    verify_content: cli.verify_content || cli.check,
+                },
+            )?;
             ensure!(
                 !cli.no_project || context.has_config_value(),
                 "--no-project needs at least one template variable from user or system configuration"
@@ -181,25 +227,63 @@ pub fn run(cli: &Cli) -> Result<()> {
             let digest = context.digest(cli.encoding)?;
             Ok((context, digest))
         },
-        || cache.refresh(&root, &output, sources.discover(&root, &location, &output)?),
+        || sources.discover(&root, &location, &output),
     );
-    let (context, digest) = context?;
-    let mut index = index?;
+    let (context, mut digest) = context?;
+    let sources = sources?;
+    // Partials have project-relative names and are never output files. Only
+    // files discovered under the configured roots are visible to MiniJinja.
+    let partials = sources
+        .includes
+        .par_iter()
+        .map(|path| {
+            let bytes = fs::read(root.join(path))
+                .with_context(|| format!("reading partial {}", path.display()))?;
+            let name = path
+                .to_str()
+                .context("template partial path must be UTF-8")?
+                .replace('\\', "/");
+            let text = cli.encoding.source(&bytes)?.into_owned();
+            Ok((name, text, blake3::hash(&bytes)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !partials.is_empty() {
+        let mut hash = blake3::Hasher::new();
+        hash.update(digest.as_bytes());
+        for (name, _, contents) in &partials {
+            hash.update(&(name.len() as u64).to_le_bytes());
+            hash.update(name.as_bytes());
+            hash.update(contents.as_bytes());
+        }
+        digest = hash.finalize().to_hex().to_string();
+    }
+    let mut index = cache.refresh(
+        &root,
+        &output,
+        sources.outputs,
+        cli.verify_content || cli.check,
+    )?;
     let stale: Result<Vec<_>> = index
         .entries
         .par_iter()
         .filter_map(|(source, entry)| {
             if digest != cache.index.context
-                || cache
-                    .index
-                    .entries
-                    .get(source)
-                    .is_none_or(|old| old.input != entry.input || old.target != entry.target)
+                || cache.index.entries.get(source).is_none_or(|old| {
+                    old.input != entry.input
+                        || old.source_digest != entry.source_digest
+                        || old.target != entry.target
+                })
             {
                 return Some(Ok((source, entry, PriorOutput::Unchecked)));
             }
             match Stamp::read(&output.join(&entry.target)) {
-                Ok(Some(stamp)) if entry.output.as_ref() == Some(&stamp) => None,
+                Ok(Some(stamp))
+                    if !cli.verify_content
+                        && !cli.check
+                        && entry.output.as_ref() == Some(&stamp) =>
+                {
+                    None
+                }
                 Ok(stamp) => Some(Ok((source, entry, PriorOutput::Checked(stamp)))),
                 Err(error) => Some(Err(error)),
             }
@@ -237,7 +321,12 @@ pub fn run(cli: &Cli) -> Result<()> {
         }
     }
 
-    let engine = environment(cli.encoding);
+    let mut engine = environment(cli.encoding);
+    for (name, template, _) in &partials {
+        engine
+            .add_template(name, template)
+            .with_context(|| format!("compiling partial {name}"))?;
+    }
     let values = context.template_values(cli.encoding)?;
     let pending = crate::order::sorted(pending, |(source, ..)| source)?;
     ensure!(
@@ -276,7 +365,33 @@ pub fn run(cli: &Cli) -> Result<()> {
         })
         .collect();
     let rendered = rendered.into_iter().collect::<Result<Vec<_>>>()?;
-    for (source, stamp, digest) in publish_all(&rendered)? {
+    if cli.check {
+        let changed: Vec<_> = rendered.iter().filter(|job| !job.matches(true)).collect();
+        for job in &changed {
+            eprintln!("stale output: {}", job.path.display());
+        }
+        for path in &remove {
+            eprintln!("obsolete output: {}", path.display());
+        }
+        ensure!(
+            changed.is_empty() && remove.is_empty(),
+            "generated outputs need updating"
+        );
+        return Ok(());
+    }
+    for job in &rendered {
+        if job.stamp.is_some()
+            && job.entry.output.is_none()
+            && !cli.allow_overwrite
+            && !job.matches(true)
+        {
+            bail!(
+                "refusing to overwrite an unowned output: {}; use --allow-overwrite to replace it",
+                job.path.display()
+            );
+        }
+    }
+    for (source, stamp, digest) in publish_all(&rendered, cli.verify_content)? {
         let entry = index.entries.get_mut(&source).unwrap();
         entry.output = stamp;
         entry.rendered = Some(digest);
@@ -285,5 +400,22 @@ pub fn run(cli: &Cli) -> Result<()> {
         fs::remove_file(path)?;
     }
     index.context = digest;
-    cache.commit(&index)
+    cache.commit(&index)?;
+    if let Some(path) = &cli.manifest {
+        let inputs: BTreeSet<_> = input_files
+            .iter()
+            .map(|path| path.strip_prefix(&root).unwrap_or(path).to_owned())
+            .chain(index.entries.keys().cloned())
+            .chain(sources.includes)
+            .collect();
+        let outputs: BTreeSet<_> = index.entries.values().map(|entry| &entry.target).collect();
+        publish(
+            &root.join(path),
+            &serde_json::to_vec_pretty(&serde_json::json!({
+                "inputs": inputs,
+                "outputs": outputs,
+            }))?,
+        )?;
+    }
+    Ok(())
 }

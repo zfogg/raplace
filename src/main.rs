@@ -31,11 +31,29 @@ struct Cli {
     /// Use only user and system configuration, without discovering a project
     #[arg(long, global = true, conflicts_with_all = ["config_file", "config_dir"])]
     no_project: bool,
+    /// Use project configuration and only explicitly selected dotenv layers
+    #[arg(long, global = true, conflicts_with = "no_project")]
+    project_only: bool,
+    /// Verify template and output bytes even if their timestamps match
+    #[arg(long, global = true)]
+    verify_content: bool,
+    /// Rerun cached commands and replace their results
+    #[arg(long, global = true)]
+    refresh_commands: bool,
+    /// Allow replacement of existing files the cache has not recorded
+    #[arg(long, global = true)]
+    allow_overwrite: bool,
+    /// Report stale outputs without writing or removing generated files
+    #[arg(long, global = true)]
+    check: bool,
+    /// Write the list of inputs and outputs to this JSON file
+    #[arg(long, global = true)]
+    manifest: Option<PathBuf>,
     /// Print a starter config or write it to FILE
     #[arg(long, value_name = "FILE", num_args = 0..=1)]
     create_config: Option<Option<PathBuf>>,
     /// Cache directory (overrides RAPLACE_CACHE_DIR and RAPLACE_CACHE_FILE)
-    #[arg(long, global = true, conflicts_with = "cache_file")]
+    #[arg(long, alias = "cache", global = true, conflicts_with = "cache_file")]
     cache_dir: Option<PathBuf>,
     /// Exact archive path (overrides RAPLACE_CACHE_DIR and RAPLACE_CACHE_FILE)
     #[arg(long, global = true, conflicts_with = "cache_dir")]
@@ -69,6 +87,9 @@ enum Command {
     Hook {
         #[arg(long)]
         install: bool,
+        /// Check generated files against the staged tree at pre-commit
+        #[arg(long)]
+        check_staged: bool,
     },
 }
 
@@ -103,7 +124,10 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Some(Command::Hook { install }) => hook::run(&cli, install),
+        Some(Command::Hook {
+            install,
+            check_staged,
+        }) => hook::run(&cli, install, check_staged),
         None => bail!("specify a subcommand or --create-config"),
     }
 }

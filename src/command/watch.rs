@@ -23,6 +23,8 @@ struct Times {
     modified: SystemTime,
     created: Option<SystemTime>,
     size: u64,
+    #[serde(default)]
+    content: Option<[u8; 32]>,
 }
 
 struct Rule {
@@ -34,6 +36,7 @@ pub(super) fn snapshot(
     base: &Path,
     patterns: &[String],
     cache: &crate::cache::Location,
+    verify_content: bool,
 ) -> Result<Snapshot> {
     let mut rules = Vec::new();
     let mut scopes = BTreeSet::new();
@@ -78,7 +81,7 @@ pub(super) fn snapshot(
         match fs::symlink_metadata(&start) {
             Ok(meta) if meta.is_dir() => {}
             Ok(meta) => {
-                record(&start, &meta, &rules, &mut files)?;
+                record(&start, &meta, &rules, &mut files, verify_content)?;
                 continue;
             }
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
@@ -102,7 +105,10 @@ pub(super) fn snapshot(
                 let meta = item
                     .metadata()
                     .with_context(|| format!("checking {}", item.path().display()))?;
-                files.insert(item.path().to_owned(), timestamps(&meta)?);
+                files.insert(
+                    item.path().to_owned(),
+                    timestamps(item.path(), &meta, verify_content)?,
+                );
             }
         }
         scanned.push(start);
@@ -183,17 +189,24 @@ fn record(
     meta: &fs::Metadata,
     rules: &[Rule],
     files: &mut BTreeMap<PathBuf, Times>,
+    verify_content: bool,
 ) -> Result<()> {
     if (meta.is_file() || meta.is_symlink()) && selected(path, rules) {
-        files.insert(path.to_owned(), timestamps(meta)?);
+        files.insert(path.to_owned(), timestamps(path, meta, verify_content)?);
     }
     Ok(())
 }
 
-fn timestamps(meta: &fs::Metadata) -> Result<Times> {
+fn timestamps(path: &Path, meta: &fs::Metadata, verify: bool) -> Result<Times> {
+    let content = if verify && meta.is_file() {
+        Some(*blake3::hash(&fs::read(path)?).as_bytes())
+    } else {
+        None
+    };
     Ok(Times {
         modified: meta.modified()?,
         created: meta.created().ok(),
         size: meta.len(),
+        content,
     })
 }
