@@ -1,3 +1,4 @@
+use super::{Kind, Types};
 use anyhow::{Context, Result, bail};
 use std::{
     collections::BTreeSet,
@@ -11,18 +12,18 @@ const LEGACY: &str = "raplace.toml";
 const DIRECTORY: &str = ".raplace";
 const MAIN: &str = "config.toml";
 
-pub(super) struct Discovery {
-    pub no_project: bool,
-    pub project_only: bool,
+pub(super) struct Discovery<'a> {
+    pub types: Types,
+    pub start: Option<&'a Path>,
     pub recur_limit: usize,
 }
 
 #[cfg(test)]
-impl Default for Discovery {
+impl Default for Discovery<'_> {
     fn default() -> Self {
         Self {
-            no_project: false,
-            project_only: false,
+            types: Types::default(),
+            start: None,
             recur_limit: super::DEFAULT_RECUR_LIMIT,
         }
     }
@@ -100,7 +101,7 @@ pub(super) fn paths(
     file: Option<&Path>,
     dir: Option<&Path>,
     home: Option<&Path>,
-    discovery: Discovery,
+    discovery: Discovery<'_>,
     confirm: impl FnMut(&Path, &Path) -> Result<bool>,
 ) -> Result<Vec<PathBuf>> {
     let locations = Locations::platform(home, |name| std::env::var_os(name), Path::new("/"));
@@ -113,12 +114,12 @@ pub(super) fn paths_with_locations(
     dir: Option<&Path>,
     home: Option<&Path>,
     locations: &Locations,
-    discovery: Discovery,
+    discovery: Discovery<'_>,
     mut confirm: impl FnMut(&Path, &Path) -> Result<bool>,
 ) -> Result<Vec<PathBuf>> {
     let Discovery {
-        no_project,
-        project_only,
+        types,
+        start,
         recur_limit,
     } = discovery;
     let file = file.map(|path| resolve(root, home, path)).transpose()?;
@@ -175,12 +176,12 @@ pub(super) fn paths_with_locations(
                 projects.push(project);
             }
         }
-    } else if file.is_none() && !no_project {
+    } else if file.is_none() && types.contains(Kind::Project) {
         projects.push(root.to_owned());
     }
 
-    for project in projects {
-        result.extend(project_paths(&project, false, recur_limit, &mut confirm)?);
+    for project in &projects {
+        result.extend(project_paths(project, false, recur_limit, &mut confirm)?);
     }
     if let (Some(expected), Some(file)) = (expected, &file)
         && !expected.iter().any(|path| result.contains(path))
@@ -194,27 +195,46 @@ pub(super) fn paths_with_locations(
         }
         result.extend(paths);
     }
-    if !project_only && let Some(home) = home {
-        let file = home.join(".config/raplace/config.toml");
-        result.extend(external_group(&file, recur_limit)?);
-        if present(&home.join(DIRECTORY))? {
-            result.extend(project_paths(home, true, recur_limit, &mut confirm)?);
+    let mut layers = Vec::new();
+    if types.contains(Kind::System) {
+        for path in &locations.system {
+            layers.extend(external_group(path, recur_limit)?);
         }
     }
-    if !project_only {
-        for path in locations.user.iter().chain(&locations.system) {
-            result.extend(external_group(path, recur_limit)?);
+    if types.contains(Kind::User) {
+        if let Some(home) = home {
+            layers.extend(external_group(
+                &home.join(".config/raplace/config.toml"),
+                recur_limit,
+            )?);
+            if present(&home.join(DIRECTORY))? {
+                layers.extend(project_paths(home, true, recur_limit, &mut confirm)?);
+            }
+        }
+        for path in &locations.user {
+            layers.extend(external_group(path, recur_limit)?);
         }
     }
-    if result.is_empty() {
-        if no_project {
-            bail!("--no-project requires at least one user or system configuration file");
+    if types.contains(Kind::Parent) {
+        let ancestors: Vec<_> = start.unwrap_or(root).ancestors().skip(1).collect();
+        for parent in ancestors.into_iter().rev() {
+            if !projects.iter().any(|project| project == parent)
+                && (present(&parent.join(LEGACY))? || present(&parent.join(DIRECTORY))?)
+            {
+                layers.extend(project_paths(parent, false, recur_limit, &mut confirm)?);
+            }
         }
-        bail!("no Raplace configuration found for {}", root.display());
+    }
+    layers.extend(result);
+    if layers.is_empty() {
+        bail!(
+            "no Raplace configuration found for {} with --config-types {types}",
+            root.display()
+        );
     }
     let mut seen = BTreeSet::new();
     let mut unique = Vec::new();
-    for path in result {
+    for path in layers.into_iter().rev() {
         let canonical = path
             .canonicalize()
             .with_context(|| format!("opening config file {}", path.display()))?;
@@ -222,6 +242,7 @@ pub(super) fn paths_with_locations(
             unique.push(path);
         }
     }
+    unique.reverse();
     Ok(unique)
 }
 

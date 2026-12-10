@@ -127,7 +127,7 @@ raplace render --config-file settings.toml --config-dir config
 raplace render --config-file '~/.raplace/config.toml'
 ```
 
-Paths in configs are relative to the project root. An import path beginning with `~/` is relative to your home directory. Raplace loads your user configs after the project, then system configs. The [config reference lists the paths for each platform](config-file-reference.md#user-and-system-layers).
+Paths in configs are relative to the project root. An import path beginning with `~/` is relative to your home directory. Raplace loads system, user, and project configs in that order by default. With `--config-types=system,user,parent,project`, ancestors load between user and project configs. The [config reference lists the paths for each platform](config-file-reference.md#user-and-system-layers).
 
 Some values are already in the right file. Point `[data]` at JSON or TOML to use its structure in a loop or lookup. Point `[import]` at a public certificate to get all of its text, including its final newline. The dotenv layers apply after these values.
 

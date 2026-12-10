@@ -76,7 +76,7 @@ fn searches_ancestors_and_resolves_paths_from_the_nearest_project() {
     assert_status(render(&cwd, &home, &[]), None);
     assert_eq!(
         fs::read_to_string(project.join("result")).unwrap(),
-        "user inside x"
+        "inner inside x"
     );
     assert!(!cwd.join("result").exists());
     assert!(!outer.join("result").exists());
@@ -92,7 +92,7 @@ fn searches_ancestors_and_resolves_paths_from_the_nearest_project() {
 }
 
 #[test]
-fn no_project_requires_config_and_values_and_ignores_project_markers() {
+fn external_config_requires_values_and_ignores_project_markers() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("elsewhere");
     let home = temp.path().join("home");
@@ -104,12 +104,16 @@ fn no_project_requires_config_and_values_and_ignores_project_markers() {
     );
     assert_status(render(&cwd, &home, &[]), Some("no project config found"));
     assert_status(
-        render(&cwd, &home, &["--no-project"]),
+        render(&cwd, &home, &["--config-types=system,user"]),
         Some("needs at least one template variable"),
     );
     write(&cwd, "override.env", "global='cli only'\n");
     assert_status(
-        render(&cwd, &home, &["--no-project", "--env", "override.env"]),
+        render(
+            &cwd,
+            &home,
+            &["--config-types=system,user", "--env", "override.env"],
+        ),
         Some("needs at least one template variable"),
     );
     write(
@@ -118,7 +122,7 @@ fn no_project_requires_config_and_values_and_ignores_project_markers() {
         "[value]\nglobal = 'from fragment'\n",
     );
     write(&cwd, "raplace.toml", "invalid TOML contents [");
-    assert_status(render(&cwd, &home, &["--no-project"]), None);
+    assert_status(render(&cwd, &home, &["--config-types=system,user"]), None);
     assert_eq!(
         fs::read_to_string(cwd.join("result")).unwrap(),
         "from fragment"
@@ -127,15 +131,19 @@ fn no_project_requires_config_and_values_and_ignores_project_markers() {
         render(
             &cwd,
             &home,
-            &["--no-project", "--config-file", "raplace.toml"],
+            &[
+                "--config-types=system,user",
+                "--config-file",
+                "raplace.toml",
+            ],
         ),
-        Some("cannot be used with"),
+        Some("require project in --config-types"),
     );
 }
 
 #[cfg(windows)]
 #[test]
-fn windows_cli_merges_program_data_fragments_after_roaming_config() {
+fn windows_cli_merges_program_data_before_roaming_and_project() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     let home = temp.path().join("home");
@@ -167,6 +175,75 @@ fn windows_cli_merges_program_data_fragments_after_roaming_config() {
     assert_status(render(&project, &home, &[]), None);
     assert_eq!(
         fs::read_to_string(project.join("result")).unwrap(),
-        "local roaming system fragment"
+        "local roaming local"
+    );
+}
+
+#[test]
+fn parent_layers_are_opt_in_and_merge_farthest_first() {
+    let temp = tempfile::tempdir().unwrap();
+    let outer = temp.path().join("outer");
+    let near = outer.join("near");
+    let project = near.join("project");
+    let cwd = project.join("src/deep");
+    let home = temp.path().join("home");
+    write(
+        &outer,
+        "raplace.toml",
+        "[value]\nchoice='outer'\nouter='loaded'\n",
+    );
+    write(&near, ".raplace/config.toml", "[value]\nchoice='near'\n");
+    write(
+        &near,
+        ".raplace/config.d/more.toml",
+        "[value]\nfragment='yes'\n",
+    );
+    write(&project, "raplace.toml", "[value]\nchoice='project'\n");
+    write(
+        &home,
+        ".config/raplace/config.toml",
+        "[value]\nchoice='user'\nuser='yes'\n",
+    );
+    let template = "{{ choice }} {{ outer | default('-') }} {{ fragment | default('-') }} {{ user | default('-') }}";
+    write(&project, "template/result.j2", template);
+    write(&cwd, "template/result.j2", template);
+
+    for (args, dir, expected) in [
+        (&[][..], &project, "project - - yes"),
+        (
+            &["--config-types=project,parent,user"][..],
+            &project,
+            "project loaded yes yes",
+        ),
+        (
+            &["--config-types=parent,user"][..],
+            &cwd,
+            "project loaded yes yes",
+        ),
+        (&["--config-types=parent"][..], &cwd, "project loaded yes -"),
+        (&["--config-types=project"][..], &project, "project - - -"),
+        (&["--config-types=user"][..], &cwd, "user - - yes"),
+    ] {
+        assert_status(render(&cwd, &home, args), None);
+        assert_eq!(fs::read_to_string(dir.join("result")).unwrap(), expected);
+    }
+
+    let without_project = near.join("other");
+    write(&without_project, "template/result.j2", template);
+    assert_status(
+        render(&without_project, &home, &["--config-types=user,parent"]),
+        None,
+    );
+    assert_eq!(
+        fs::read_to_string(without_project.join("result")).unwrap(),
+        "near loaded yes yes"
+    );
+    assert_status(
+        render(
+            &cwd,
+            &home,
+            &["--config-types=parent", "--config-dir", ".raplace"],
+        ),
+        Some("require project in --config-types"),
     );
 }

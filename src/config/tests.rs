@@ -59,7 +59,7 @@ fn fixtures_pin_config_order_and_main_precedence() -> Result<()> {
 }
 
 #[test]
-fn home_fixture_loads_after_the_project_and_can_be_selected_explicitly() -> Result<()> {
+fn home_fixture_loads_before_project_and_can_be_selected_explicitly() -> Result<()> {
     let empty = tempfile::tempdir()?;
     let home = fixture("home");
     let locations = layout::Locations::default();
@@ -71,7 +71,11 @@ fn home_fixture_loads_after_the_project_and_can_be_selected_explicitly() -> Resu
             Some(&home),
             &locations,
             layout::Discovery {
-                no_project: file.is_none(),
+                types: if file.is_none() {
+                    Types::USER_SYSTEM
+                } else {
+                    Types::default()
+                },
                 ..Default::default()
             },
             |_, _| Ok(false),
@@ -111,7 +115,7 @@ fn home_fixture_loads_after_the_project_and_can_be_selected_explicitly() -> Resu
                 Default::default()
             )?
             .text["choice"],
-        "home"
+        "root"
     );
     Ok(())
 }
@@ -128,20 +132,26 @@ fn platform_layers(variables: &[(&str, &str)], user: &[&str], system: &[&str]) -
             .map(|(_, value)| root.join(value).into_os_string())
     };
     let locations = layout::Locations::platform(Some(&home), env, &root);
-    let mut expected: Vec<_> = [
-        "project/raplace.toml",
-        "home/.config/raplace/config.toml",
-        "home/.raplace/config.toml",
-        "home/.raplace/fragment.toml",
-    ]
-    .into_iter()
-    .map(|relative| root.join(relative))
-    .collect();
-    for relative in user.iter().chain(system) {
-        let main = root.join(relative);
-        expected.push(main.clone());
-        expected.push(main.with_file_name("config.d").join("fragment.toml"));
-    }
+    let mut expected = Vec::new();
+    let append_external = |expected: &mut Vec<PathBuf>, paths: &[&str]| {
+        for relative in paths {
+            let main = root.join(relative);
+            expected.push(main.clone());
+            expected.push(main.with_file_name("config.d").join("fragment.toml"));
+        }
+    };
+    append_external(&mut expected, system);
+    expected.extend(
+        [
+            "home/.config/raplace/config.toml",
+            "home/.raplace/config.toml",
+            "home/.raplace/fragment.toml",
+        ]
+        .into_iter()
+        .map(|path| root.join(path)),
+    );
+    append_external(&mut expected, user);
+    expected.push(project.join("raplace.toml"));
     for (index, file) in expected.iter().enumerate() {
         fs::create_dir_all(file.parent().unwrap())?;
         fs::write(

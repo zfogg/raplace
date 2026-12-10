@@ -366,14 +366,15 @@ version = { run = ["git", "describe", "--tags", "--long", "--dirty", "--always",
 fn layered_shells_replace_defaults_but_per_command_shell_wins() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
+    let project_shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
     let (project_script, override_shell, override_script) = if cfg!(windows) {
         (
-            "echo system",
+            "echo project",
             "powershell.exe",
             "Write-Output 'local override'",
         )
     } else {
-        ("echo system", "./override-shell", "echo override body")
+        ("echo project", "./override-shell", "echo override body")
     };
     #[cfg(unix)]
     {
@@ -395,7 +396,7 @@ fn layered_shells_replace_defaults_but_per_command_shell_wins() {
         "raplace.toml",
         &format!(
             r#"
-shell = {{ program = "no-such-project-shell", args = ["--wrong-project-flags"] }}
+shell = {{ program = "{project_shell}" }}
 [command]
 version = {{ run = "{project_script}", trim = true }}
 special = {{ run = "{override_script}", shell = "{override_shell}", trim = true }}
@@ -428,7 +429,7 @@ special = {{ run = "{override_script}", shell = "{override_shell}", trim = true 
     };
     assert_eq!(
         fs::read_to_string(root.join("result")).unwrap(),
-        format!("system|{overridden}")
+        format!("project|{overridden}")
     );
 }
 
@@ -529,4 +530,202 @@ fn watched_environment_and_manual_refresh() {
     assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), marker);
     render("second", &["--refresh-commands"]);
     assert_ne!(fs::metadata(&index).unwrap().modified().unwrap(), marker);
+}
+
+fn command_selection_fixture(root: &Path, names: &[&str]) {
+    let mut config = String::from("[command]\n");
+    for name in names {
+        let value = format!("RAPLACE_TEST_{name}");
+        let script = if cfg!(windows) {
+            format!("echo {name}>>trace & echo %{value}%")
+        } else {
+            format!("echo {name} >> trace; printf '%s' \"${value}\"")
+        };
+        config.push_str(&format!(
+            "{name} = {{ run = {}, cache = true, trim = true, watch_env = [\"{value}\"] }}\n",
+            serde_json::to_string(&script).unwrap()
+        ));
+        write(
+            root,
+            &format!("template/{name}.j2"),
+            &format!("{{{{ {name} }}}}"),
+        );
+    }
+    write(root, "raplace.toml", &config);
+}
+
+fn selected_run(root: &Path, args: &[&str], values: [&str; 3]) -> Output {
+    cli(root)
+        .env("RAPLACE_TEST_alpha", values[0])
+        .env("RAPLACE_TEST_beta", values[1])
+        .env("RAPLACE_TEST_gamma", values[2])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn saved_values(root: &Path) -> [String; 3] {
+    ["alpha", "beta", "gamma"].map(|name| fs::read_to_string(root.join(name)).unwrap())
+}
+
+#[test]
+fn cache_flags_refresh_and_reuse_only_the_selected_commands() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    command_selection_fixture(root, &["alpha", "beta", "gamma"]);
+    let mut count = 0;
+    for (args, env, expected, invocations) in [
+        (&[][..], ["a1", "b1", "g1"], ["a1", "b1", "g1"], 3),
+        (&[][..], ["a1", "b1", "g1"], ["a1", "b1", "g1"], 0),
+        (
+            &["--refresh-commands", "alpha"][..],
+            ["a1", "b1", "g1"],
+            ["a1", "b1", "g1"],
+            1,
+        ),
+        (
+            &["--refresh-commands=alpha"][..],
+            ["a1", "b2", "g1"],
+            ["a1", "b2", "g1"],
+            2,
+        ),
+        (
+            &["--cached-commands=beta"][..],
+            ["a2", "b3", "g1"],
+            ["a2", "b2", "g1"],
+            1,
+        ),
+        (
+            &["--cached-commands=beta", "--refresh-commands=alpha"][..],
+            ["a2", "b3", "g2"],
+            ["a2", "b2", "g2"],
+            2,
+        ),
+        (
+            &["--refresh-commands=alpha,gamma", "--cached-commands=beta"][..],
+            ["a3", "b3", "g3"],
+            ["a3", "b2", "g3"],
+            2,
+        ),
+        (
+            &["--cached-commands"][..],
+            ["a4", "b4", "g4"],
+            ["a3", "b2", "g3"],
+            0,
+        ),
+        (
+            &["--refresh-commands"][..],
+            ["a3", "b2", "g3"],
+            ["a3", "b2", "g3"],
+            3,
+        ),
+    ] {
+        success(selected_run(root, args, env));
+        assert_eq!(saved_values(root), expected, "{args:?}");
+        count += invocations;
+        assert_eq!(
+            fs::read_to_string(root.join("trace"))
+                .unwrap()
+                .lines()
+                .count(),
+            count,
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn cache_flags_reject_invalid_requests_before_running_any_commands() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    command_selection_fixture(root, &["alpha", "beta", "gamma"]);
+    let original = ["a1", "b1", "g1"];
+    for (args, expected) in [
+        (&["--cached-commands"][..], "no saved result"),
+        (
+            &["--cached-commands=gamma"][..],
+            "no saved result for command \"gamma\"",
+        ),
+        (
+            &["--refresh-commands=alpha", "--cached-commands=gamma"][..],
+            "no saved result for command \"gamma\"",
+        ),
+        (
+            &["--refresh-commands=alpha,absent"][..],
+            "unknown command \"absent\"",
+        ),
+        (
+            &["--cached-commands=absent"][..],
+            "unknown command \"absent\"",
+        ),
+        (
+            &["--refresh-commands", "--cached-commands"][..],
+            "applies to all",
+        ),
+        (
+            &["--cached-commands", "--refresh-commands=alpha"][..],
+            "applies to all",
+        ),
+        (
+            &["--refresh-commands", "--cached-commands=beta"][..],
+            "applies to all",
+        ),
+        (
+            &[
+                "--refresh-commands=alpha,beta",
+                "--cached-commands=beta,gamma",
+            ][..],
+            "command \"beta\"",
+        ),
+    ] {
+        let result = selected_run(root, args, original);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains(expected),
+            "{args:?}: {stderr}"
+        );
+        assert!(!root.join("trace").exists(), "a command ran for {args:?}");
+        assert!(
+            !root.join("build/raplace/commands.json").exists(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn cached_only_skips_validation_and_execution_of_changed_commands() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    command_selection_fixture(root, &["alpha", "beta", "gamma"]);
+    success(selected_run(root, &[], ["a1", "b1", "g1"]));
+    let original_cache = fs::read(root.join("build/raplace/commands.json")).unwrap();
+    let old_trace = fs::read(root.join("trace")).unwrap();
+    let path = root.join("raplace.toml");
+    let config = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            if line.starts_with("alpha =") {
+                "alpha = { run = [\"raplace-test-executable-that-does-not-exist\"], cache = true }"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&path, config).unwrap();
+    success(selected_run(
+        root,
+        &["--cached-commands"],
+        ["different", "different", "different"],
+    ));
+    assert_eq!(saved_values(root), ["a1", "b1", "g1"]);
+    assert_eq!(
+        fs::read(root.join("build/raplace/commands.json")).unwrap(),
+        original_cache
+    );
+    assert_eq!(fs::read(root.join("trace")).unwrap(), old_trace);
+    let result = selected_run(root, &[], ["different", "different", "different"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("locating executable"));
 }

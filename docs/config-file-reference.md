@@ -32,11 +32,12 @@ Raplace starts at the working directory, or at `--root` if provided, and walks u
 
 ### User and system layers
 
-Raplace looks for these layers after the project even when you select the project files explicitly. Within a layer, it loads `config.toml` first, then the regular lowercase `*.toml` files in the neighboring `config.d/`, in the same keyed-hash order as project fragments. `config.d/` can stand alone. Missing optional files are skipped. A managed `.raplace/` directory also loads its `config.d/` after its other fragments.
+Raplace loads the selected types in the order **system → user → parent → project**. The spelling order in `--config-types` has no effect. The default is `system,user,project`. Within a layer, it loads `config.toml` first, then the regular lowercase `*.toml` files in the neighboring `config.d/`, in the same keyed-hash order as project fragments. `config.d/` can stand alone. Missing optional files are skipped. A managed `.raplace/` directory also loads its `config.d/` after its other fragments.
 
-1. `~/.config/raplace/config.toml` as a single file, then `~/.raplace/` as a managed directory.
-2. The platform-specific user file, if present.
-3. The system files for the platform, in the order below. Later files override earlier files.
+1. **System** reads the platform files in the order below.
+2. **User** reads `~/.config/raplace/config.toml`, then `~/.raplace/`, then the platform-specific user file.
+3. **Parent** reads Raplace project configs in ancestors of the working directory or `--root`, farthest first. When the nearest project is also selected as `project`, its config loads only in that final layer.
+4. **Project** reads the nearest discovered project config or the explicit project inputs. Later layers override earlier ones.
 
 | Platform | Platform-specific user file | System files in load order |
 | --- | --- | --- |
@@ -44,9 +45,9 @@ Raplace looks for these layers after the project even when you select the projec
 | macOS | `~/Library/Application Support/raplace/config.toml` | `/Library/Application Support/raplace/config.toml`, then `/etc/raplace/config.toml`, then `/usr/local/etc/raplace/config.toml` |
 | Windows | `%APPDATA%/raplace/config.toml` | `%PROGRAMDATA%/raplace/config.toml` |
 
-Raplace looks for absolute paths in the platform variables. Each physical config file is read once. Paths inside these files follow the same project-root and home-relative rules as paths in project configs.
+Raplace looks for absolute paths in the platform variables. Each physical config file is read once at its highest-priority position. Paths inside these files follow the same project-root and home-relative rules as paths in project configs.
 
-Use `raplace render --no-project` outside a project to skip the ancestor search and all project configs. Raplace requires at least one user or system config file and at least one value supplied by those configs or their dotenv layers. A CLI `--env` file alone does not satisfy that requirement. In this mode, relative paths resolve from the working directory or from `--root`. `--no-project` conflicts with `--config-file` and `--config-dir`.
+Use `raplace render --config-types=system,user` outside a project. When `project` is omitted, relative paths start at the working directory or `--root`. At least one configured value is required. A CLI `--env` file alone does not satisfy that requirement. Both explicit project config selectors require `project`. With `--config-types=project`, Raplace reads only dotenv files named by `--env` and uses the platform shell when the project has no configured shell.
 
 `--config-file` (alias `--config`) selects a file. Selecting `raplace.toml` or a main candidate inside `.raplace/` uses the managed discovery and migration rules there. An ordinary file such as `settings.toml` loads by itself. `--config-dir` selects a directory. A directory named `.raplace` uses the managed rules. An ordinary directory loads its TOML files as fragments with no special main filename. Raplace scans up to six nested directories by default. Set `--config-dir-recur-limit 0` to read only files in the selected directory. Raplace hashes paths relative to the fragment directory, using forward slashes, and skips symlink entries. It parses the collected TOML files in parallel and merges them in the established order. With both flags, the file or its managed group loads before the directory or its group. The same path is loaded once.
 
@@ -236,7 +237,7 @@ Import `encoding` applies to one value. CLI `--encoding=utf8|ascii|binary` appli
 
 ## `[command]`
 
-A map from variable names to subprocess definitions. The child runs from the discovered project root and inherits Raplace's process environment, with PATH selected as described below. In `--no-project` mode it runs from the working directory or `--root`. Raplace uses UTF-8 stdout as the variable. A failed command stops the render and reports its exit status and stderr. Your loaded configs determine which commands run with your account's permissions.
+A map from variable names to subprocess definitions. The child runs from the discovered project root and inherits Raplace's process environment, with PATH selected as described below. When `project` is omitted from `--config-types`, it runs from the working directory or `--root`. Raplace uses UTF-8 stdout as the variable. A failed command stops the render and reports its exit status and stderr. Your loaded configs determine which commands run with your account's permissions.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
@@ -245,6 +246,7 @@ A map from variable names to subprocess definitions. The child runs from the dis
 | `trim` | No | `true` removes trailing CR and LF from stdout. Defaults to `false`. |
 | `cache` | No | `true` reuses stdout until the command definition or its watched inputs change. Defaults to `false`. |
 | `watch` | No | An ordered array of gitignore-style path patterns. Used when `cache = true`. Defaults to `[]`. |
+| `watch_env` | No | Process environment variable names to include in the cache key. Used when `cache = true`. Defaults to `[]`. |
 
 ```toml
 [command]
@@ -254,6 +256,14 @@ version = { run = ["git", "describe", "--tags", "--long", "--dirty", "--always",
 # Example for POSIX. From .raplace/command.toml, ../ moves to the project root.
 source_listing = { run = "ls -l lib", cache = true, watch = ["../lib/**/*.c", "!../lib/**/tmp.c"] }
 ```
+
+### Command cache overrides
+
+`--refresh-commands` reruns all commands. Use `--refresh-commands=version,revision` to rerun only those names and let the others follow their usual cache rules. Commands with `cache = false` still run without saving results.
+
+`--cached-commands` uses saved results for all commands, even when the definition or watched inputs have changed. Use `--cached-commands=source_listing` to apply this policy to one name and retain normal behavior for the rest. Raplace checks that every requested saved result exists before starting any subprocess.
+
+You can combine the flags only with explicit, disjoint lists. A flag without a list applies to every command, so it conflicts with any use of the other flag. A command cannot both be refreshed and use only its saved result.
 
 ### Watch patterns
 
@@ -265,7 +275,7 @@ For Git versions, running `git describe` on each render keeps tags, HEAD, and di
 
 ## `shell`
 
-Set the default shell for string commands at the top level of a TOML file. The last `shell` found in config load order wins. For example, a user config overrides the project's setting, and a system config can override the user's setting. A `shell` on the winning `[command]` entry takes precedence over all those defaults. When no config chooses a shell, Raplace uses `SHELL` if set. Otherwise it uses the POSIX account's login shell, falling back to `/bin/sh`, or Windows `COMSPEC`, falling back to `cmd.exe`.
+Set the default shell for string commands at the top level of a TOML file. The last `shell` found in config load order wins. A project shell overrides a parent, user, or system shell. A user shell overrides a system shell. A `shell` on the winning `[command]` entry takes precedence over all those defaults. When no config chooses a shell, Raplace uses `SHELL` if set. Otherwise it uses the POSIX account's login shell, falling back to `/bin/sh`, or Windows `COMSPEC`, falling back to `cmd.exe`.
 
 Use a name on PATH or a filesystem path to the executable. An explicit relative path such as `./tools/shell` is relative to the project root. A table accepts `program` and optional `args`. The `run` string is passed as the final argument. When `args` is omitted, Raplace uses `-c`, `-NoProfile -Command` for PowerShell, or `/d /s /c` for Windows `cmd.exe`.
 

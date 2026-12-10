@@ -187,11 +187,12 @@ fn publish_all(rendered: &[Rendered<'_>], verify: bool) -> Result<Vec<Published>
 }
 
 pub fn run(cli: &Cli) -> Result<()> {
-    let root = Config::root(cli)?;
+    let (root, start) = Config::root(cli)?;
     let home = std::env::home_dir();
     let mut config = Config::load(
         cli,
         &root,
+        &start,
         home.as_deref(),
         &mut std::io::stdin().lock(),
         &mut std::io::stderr().lock(),
@@ -215,14 +216,16 @@ pub fn run(cli: &Cli) -> Result<()> {
                 home.as_deref(),
                 &location,
                 crate::command::Options {
-                    refresh: cli.refresh_commands,
-                    project_only: cli.project_only,
+                    refresh: cli.refresh_commands.as_ref(),
+                    cached: cli.cached_commands.as_ref(),
+                    project_only: cli.config_types == crate::config::Types::PROJECT,
                     verify_content: cli.verify_content || cli.check,
                 },
             )?;
             ensure!(
-                !cli.no_project || context.has_config_value(),
-                "--no-project needs at least one template variable from user or system configuration"
+                cli.config_types.contains(crate::config::Kind::Project)
+                    || context.has_config_value(),
+                "rendering without project config needs at least one template variable from selected configuration"
             );
             let digest = context.digest(cli.encoding)?;
             Ok((context, digest))

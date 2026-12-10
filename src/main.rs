@@ -14,7 +14,12 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
-#[command(version, about, arg_required_else_help = true)]
+#[command(
+    version,
+    about,
+    arg_required_else_help = true,
+    subcommand_precedence_over_arg = true
+)]
 struct Cli {
     /// Starting directory for project discovery (defaults to the working directory)
     #[arg(long, global = true, default_value = ".")]
@@ -28,18 +33,18 @@ struct Cli {
     /// Maximum number of nested config directories below the config root
     #[arg(long, global = true, default_value_t = config::DEFAULT_RECUR_LIMIT)]
     config_dir_recur_limit: usize,
-    /// Use only user and system configuration, without discovering a project
-    #[arg(long, global = true, conflicts_with_all = ["config_file", "config_dir"])]
-    no_project: bool,
-    /// Use project configuration and only explicitly selected dotenv layers
-    #[arg(long, global = true, conflicts_with = "no_project")]
-    project_only: bool,
+    /// Comma-separated config types: system, user, parent, project
+    #[arg(long, global = true, default_value = "system,user,project")]
+    config_types: config::Types,
     /// Verify template and output bytes even if their timestamps match
     #[arg(long, global = true)]
     verify_content: bool,
-    /// Rerun cached commands and replace their results
-    #[arg(long, global = true)]
-    refresh_commands: bool,
+    /// Rerun all commands or the named comma-separated commands
+    #[arg(long, global = true, num_args = 0..=1, value_name = "NAMES")]
+    refresh_commands: Option<Option<command::Names>>,
+    /// Use saved results only for all commands or the named comma-separated commands
+    #[arg(long, global = true, num_args = 0..=1, value_name = "NAMES")]
+    cached_commands: Option<Option<command::Names>>,
     /// Allow replacement of existing files the cache has not recorded
     #[arg(long, global = true)]
     allow_overwrite: bool,
@@ -94,6 +99,12 @@ enum Command {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    command::validate_selections(cli.refresh_commands.as_ref(), cli.cached_commands.as_ref())?;
+    if !cli.config_types.contains(config::Kind::Project)
+        && (cli.config_file.is_some() || cli.config_dir.is_some())
+    {
+        bail!("--config-file and --config-dir require project in --config-types");
+    }
     // Clap checks conflicts within each command, but these are global options.
     if cli.cache_dir.is_some() && cli.cache_file.is_some() {
         bail!("use only one of --cache-dir and --cache-file");
@@ -138,6 +149,137 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("raplace: {error:#}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn command_cache_flag_matrix() {
+        const REFRESH: &str = "--refresh-commands";
+        const CACHED: &str = "--cached-commands";
+        for (refresh, cached, error) in [
+            (None, None, None),
+            (Some(REFRESH), None, None),
+            (None, Some(CACHED), None),
+            (Some("--refresh-commands=a,b"), None, None),
+            (None, Some("--cached-commands=a,b"), None),
+            (Some(REFRESH), Some(CACHED), Some("applies to all")),
+            (
+                Some(REFRESH),
+                Some("--cached-commands=a"),
+                Some("applies to all"),
+            ),
+            (
+                Some("--refresh-commands=a"),
+                Some(CACHED),
+                Some("applies to all"),
+            ),
+            (
+                Some("--refresh-commands=a"),
+                Some("--cached-commands=a"),
+                Some("command \"a\""),
+            ),
+            (
+                Some("--refresh-commands=b,a"),
+                Some("--cached-commands=c,b"),
+                Some("command \"b\""),
+            ),
+            (
+                Some("--refresh-commands=a,a"),
+                Some("--cached-commands=b, c"),
+                None,
+            ),
+            (
+                Some("--refresh-commands=a,b"),
+                Some("--cached-commands=c,d"),
+                None,
+            ),
+        ] {
+            for flags in [[refresh, cached], [cached, refresh]] {
+                let args = ["raplace", "render"]
+                    .into_iter()
+                    .chain(flags.into_iter().flatten());
+                let cli = Cli::try_parse_from(args).unwrap();
+                let result = command::validate_selections(
+                    cli.refresh_commands.as_ref(),
+                    cli.cached_commands.as_ref(),
+                );
+                if let Some(message) = error {
+                    assert!(
+                        result.unwrap_err().to_string().contains(message),
+                        "{flags:?}"
+                    );
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn command_cache_flag_parsing_handles_optional_names() {
+        for flag in ["--refresh-commands", "--cached-commands"] {
+            for args in [
+                vec!["raplace", flag, "render"],
+                vec!["raplace", "render", flag],
+            ] {
+                let cli = Cli::try_parse_from(args).unwrap();
+                let name = if flag == "--cached-commands" {
+                    cli.cached_commands
+                } else {
+                    cli.refresh_commands
+                };
+                assert!(matches!(name, Some(None)));
+            }
+            for args in [
+                vec!["raplace", flag, "alpha,beta", "render"],
+                vec!["raplace", "render", flag, "alpha,beta"],
+            ] {
+                let cli = Cli::try_parse_from(args).unwrap();
+                let name = if flag == "--cached-commands" {
+                    cli.cached_commands
+                } else {
+                    cli.refresh_commands
+                };
+                assert_eq!(name.unwrap().unwrap().to_string(), "alpha,beta");
+            }
+            for suffix in ["=", "=a,", "=,a", "=a,,b", "=   "] {
+                let arg = format!("{flag}{suffix}");
+                assert!(
+                    Cli::try_parse_from(["raplace", "render", &arg]).is_err(),
+                    "{arg}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn config_type_defaults_and_invalid_flags() {
+        let cli = Cli::try_parse_from(["raplace", "render"]).unwrap();
+        assert_eq!(cli.config_types.to_string(), "system,user,project");
+        let cli = Cli::try_parse_from([
+            "raplace",
+            "render",
+            "--config-types",
+            "project,parent,user,system",
+        ])
+        .unwrap();
+        assert_eq!(cli.config_types.to_string(), "system,user,parent,project");
+        for arg in [
+            "--config-types=",
+            "--config-types=local",
+            "--config-types=user,,project",
+            "--no-project",
+            "--project-only",
+        ] {
+            assert!(
+                Cli::try_parse_from(["raplace", "render", arg]).is_err(),
+                "{arg}"
+            );
         }
     }
 }

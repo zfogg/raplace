@@ -56,7 +56,7 @@ endfunction()
 function(_raplace_require_cli executable)
   execute_process(COMMAND "${executable}" render --help
     OUTPUT_VARIABLE usage ERROR_VARIABLE diagnostic RESULT_VARIABLE result)
-  if(NOT result STREQUAL "0" OR NOT usage MATCHES "--cache-dir" OR NOT usage MATCHES "--project-only")
+  if(NOT result STREQUAL "0" OR NOT usage MATCHES "--cache-dir" OR NOT usage MATCHES "--config-types")
     message(FATAL_ERROR "Raplace executable '${executable}' is incompatible with this module. Build the bundled Raplace or supply a matching executable. ${diagnostic}")
   endif()
 endfunction()
@@ -108,8 +108,14 @@ function(_raplace_command result)
     cmake_path(ABSOLUTE_PATH RAP_CACHE_DIR BASE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" NORMALIZE)
     list(APPEND command --cache-dir "${RAP_CACHE_DIR}")
   endif()
-  if(RAP_PROJECT_ONLY)
-    list(APPEND command --project-only)
+  # Accept the older CMake spelling for projects using an exported module.
+  if(RAP_PROJECT_ONLY AND DEFINED RAP_CONFIG_TYPES)
+    message(FATAL_ERROR "Choose either PROJECT_ONLY or CONFIG_TYPES")
+  elseif(RAP_PROJECT_ONLY)
+    set(RAP_CONFIG_TYPES project)
+  endif()
+  if(DEFINED RAP_CONFIG_TYPES)
+    list(APPEND command "--config-types=${RAP_CONFIG_TYPES}")
   endif()
   if(RAP_VERIFY_CONTENT)
     list(APPEND command --verify-content)
@@ -144,7 +150,7 @@ endfunction()
 # Render immediately with the same options as raplace_add_target, excluding
 # its target name, ALL, and OUTPUTS. Also works with cmake -P.
 function(raplace_render)
-  cmake_parse_arguments(PARSE_ARGV 0 RAP "PROJECT_ONLY;VERIFY_CONTENT;ALLOW_OVERWRITE" "EXECUTABLE;SOURCE_DIR;OUTPUT_DIR;CACHE_DIR;CACHE_FILE;CONFIG;CONFIG_FILE;CONFIG_DIR;ENCODING;MANIFEST" "ENV")
+  cmake_parse_arguments(PARSE_ARGV 0 RAP "PROJECT_ONLY;VERIFY_CONTENT;ALLOW_OVERWRITE" "EXECUTABLE;SOURCE_DIR;OUTPUT_DIR;CACHE_DIR;CACHE_FILE;CONFIG;CONFIG_FILE;CONFIG_DIR;CONFIG_TYPES;ENCODING;MANIFEST" "ENV")
   if(RAP_UNPARSED_ARGUMENTS OR RAP_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "Invalid arguments for raplace_render")
   endif()
@@ -155,13 +161,13 @@ endfunction()
 # raplace_add_target(<name> [ALL] [EXECUTABLE <path>] [SOURCE_DIR <dir>]
 #   [OUTPUT_DIR <dir>] [CACHE_DIR <dir> | CACHE_FILE <path>] [CONFIG_FILE <path>]
 #   [CONFIG_DIR <dir>] [ENCODING <utf8|ascii|binary>] [ENV <path>...]
-#   [PROJECT_ONLY] [VERIFY_CONTENT] [ALLOW_OVERWRITE]
+#   [CONFIG_TYPES <comma-separated-types>] [VERIFY_CONTENT] [ALLOW_OVERWRITE]
 #   [MANIFEST <file>] [TRACK_INPUTS] [OUTPUTS <file>...])
 #
 # OUTPUTS are relative to OUTPUT_DIR unless absolute. Declare the files consumed
 # by the generator, then add_dependencies(consumer <name>).
 function(raplace_add_target name)
-  cmake_parse_arguments(PARSE_ARGV 1 RAP "ALL;PROJECT_ONLY;VERIFY_CONTENT;ALLOW_OVERWRITE;TRACK_INPUTS" "EXECUTABLE;SOURCE_DIR;OUTPUT_DIR;CACHE_DIR;CACHE_FILE;CONFIG;CONFIG_FILE;CONFIG_DIR;ENCODING;MANIFEST" "ENV;OUTPUTS")
+  cmake_parse_arguments(PARSE_ARGV 1 RAP "ALL;PROJECT_ONLY;VERIFY_CONTENT;ALLOW_OVERWRITE;TRACK_INPUTS" "EXECUTABLE;SOURCE_DIR;OUTPUT_DIR;CACHE_DIR;CACHE_FILE;CONFIG;CONFIG_FILE;CONFIG_DIR;CONFIG_TYPES;ENCODING;MANIFEST" "ENV;OUTPUTS")
   if(RAP_UNPARSED_ARGUMENTS OR RAP_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "Invalid arguments for raplace_add_target(${name})")
   endif()
@@ -252,7 +258,7 @@ endfunction()
 # same command as the target that refreshes those outputs during the build.
 function(raplace_configure_templates name)
   cmake_parse_arguments(PARSE_ARGV 1 RAP "INCLUDE_OUTPUT_DIR;PROJECT_ONLY;VERIFY_CONTENT"
-    "SOURCE_DIR;PACKAGE_DIR;EXECUTABLE;OUTPUT_VARIABLE;EXECUTABLE_VARIABLE"
+    "SOURCE_DIR;PACKAGE_DIR;EXECUTABLE;OUTPUT_VARIABLE;EXECUTABLE_VARIABLE;CONFIG_TYPES"
     "")
   if(RAP_UNPARSED_ARGUMENTS OR RAP_KEYWORDS_MISSING_VALUES OR NOT RAP_SOURCE_DIR)
     message(FATAL_ERROR "raplace_configure_templates requires SOURCE_DIR")
@@ -311,6 +317,9 @@ function(_raplace_run_script)
   set(render_options ALLOW_OVERWRITE)
   if(PROJECT_ONLY)
     list(APPEND render_options PROJECT_ONLY)
+  endif()
+  if(DEFINED CONFIG_TYPES)
+    list(APPEND render_options CONFIG_TYPES "${CONFIG_TYPES}")
   endif()
   if(CHECK OR VERIFY_CONTENT)
     list(APPEND render_options VERIFY_CONTENT)

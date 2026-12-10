@@ -387,30 +387,31 @@ impl Config {
         Sources(std::mem::take(&mut self.template))
     }
 
-    pub fn root(cli: &crate::Cli) -> Result<PathBuf> {
+    pub fn root(cli: &crate::Cli) -> Result<(PathBuf, PathBuf)> {
         let start = cli.root.canonicalize()?;
         ensure!(
             start.is_dir(),
             "project starting path must be a directory: {}",
             start.display()
         );
-        if cli.no_project {
-            return Ok(start);
+        if !cli.config_types.contains(Kind::Project) {
+            return Ok((start.clone(), start));
         }
         if let Some(root) = layout::project_root(&start)? {
-            return Ok(root);
+            return Ok((root, start));
         }
         ensure!(
             cli.config_file.is_some() || cli.config_dir.is_some(),
-            "no project config found from {} to the filesystem root; use --no-project to load only user and system config",
+            "no project config found from {} to the filesystem root; omit project from --config-types to render without it",
             start.display()
         );
-        Ok(start)
+        Ok((start.clone(), start))
     }
 
     pub fn load(
         cli: &crate::Cli,
         root: &Path,
+        start: &Path,
         home: Option<&Path>,
         input: &mut impl BufRead,
         prompt: &mut impl Write,
@@ -421,8 +422,8 @@ impl Config {
             cli.config_dir.as_deref(),
             home,
             layout::Discovery {
-                no_project: cli.no_project,
-                project_only: cli.project_only,
+                types: cli.config_types,
+                start: Some(start),
                 recur_limit: cli.config_dir_recur_limit,
             },
             |from, to| {
@@ -436,7 +437,7 @@ impl Config {
         )?;
         let mut config = Self::read(&paths)?;
         config.input_files = paths;
-        if cli.project_only {
+        if cli.config_types == Types::PROJECT {
             config.env.clear();
         }
         Ok(config)
@@ -473,7 +474,7 @@ impl Config {
         overlay: &[PathBuf],
         home: Option<&Path>,
         cache: &crate::cache::Location,
-        command_options: command::Options,
+        command_options: command::Options<'_>,
     ) -> Result<Values> {
         let mut values = self.value;
         let mut structured = BTreeMap::new();
@@ -676,5 +677,68 @@ impl Sources {
             outputs: inputs,
             includes: includes.into_iter().collect(),
         })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    System = 1,
+    User = 2,
+    Parent = 4,
+    Project = 8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Types(u8);
+
+impl Types {
+    pub const PROJECT: Self = Self(Kind::Project as u8);
+    pub const USER_SYSTEM: Self = Self(Kind::System as u8 | Kind::User as u8);
+    const KINDS: [(Kind, &str); 4] = [
+        (Kind::System, "system"),
+        (Kind::User, "user"),
+        (Kind::Parent, "parent"),
+        (Kind::Project, "project"),
+    ];
+
+    pub fn contains(self, kind: Kind) -> bool {
+        self.0 & kind as u8 != 0
+    }
+}
+
+impl Default for Types {
+    fn default() -> Self {
+        Self(Self::USER_SYSTEM.0 | Self::PROJECT.0)
+    }
+}
+
+impl std::str::FromStr for Types {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let mut types = Self(0);
+        for token in value.split(',').map(str::trim) {
+            let (kind, _) = Self::KINDS
+                .into_iter()
+                .find(|(_, name)| *name == token)
+                .with_context(|| {
+                    format!(
+                        "unknown config type {token:?}; choose system, user, parent, or project"
+                    )
+                })?;
+            types.0 |= kind as u8;
+        }
+        Ok(types)
+    }
+}
+
+impl std::fmt::Display for Types {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let selected = Self::KINDS
+            .into_iter()
+            .filter(|(kind, _)| self.contains(*kind))
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>();
+        f.write_str(&selected.join(","))
     }
 }

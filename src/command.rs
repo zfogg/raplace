@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -42,9 +42,65 @@ struct Entry {
     stdout: String,
 }
 
+#[derive(Clone)]
+pub struct Names(BTreeSet<String>);
+
+impl std::str::FromStr for Names {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let mut names = BTreeSet::new();
+        for name in value.split(',').map(str::trim) {
+            ensure!(
+                !name.is_empty(),
+                "command names must be a comma-separated list of nonempty names"
+            );
+            names.insert(name.to_owned());
+        }
+        Ok(Self(names))
+    }
+}
+
+impl std::fmt::Display for Names {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            &self
+                .0
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+    }
+}
+
+pub fn validate_selections(
+    refresh: Option<&Option<Names>>,
+    cached: Option<&Option<Names>>,
+) -> Result<()> {
+    if let (Some(refresh), Some(cached)) = (refresh, cached) {
+        let (Some(refresh), Some(cached)) = (refresh, cached) else {
+            bail!(
+                "--refresh-commands and --cached-commands require disjoint name lists when used together; a flag without a list applies to all commands"
+            );
+        };
+        if let Some(name) = refresh.0.intersection(&cached.0).next() {
+            bail!(
+                "command {name:?} is selected by both --refresh-commands and --cached-commands; it cannot be refreshed and use only its saved result"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn selected(selection: Option<&Option<Names>>, name: &str) -> bool {
+    selection.is_some_and(|names| names.as_ref().is_none_or(|names| names.0.contains(name)))
+}
+
 #[derive(Default)]
-pub struct Options {
-    pub refresh: bool,
+pub struct Options<'a> {
+    pub refresh: Option<&'a Option<Names>>,
+    pub cached: Option<&'a Option<Names>>,
     pub project_only: bool,
     pub verify_content: bool,
 }
@@ -55,26 +111,54 @@ pub fn resolve(
     default_shell: Option<&Shell>,
     root: &Path,
     cache: &crate::cache::Location,
-    options: Options,
+    options: Options<'_>,
 ) -> Result<BTreeMap<String, String>> {
-    let store_path = cache.directory.join("commands.json");
-    let mut store: BTreeMap<String, Entry> = if commands.values().any(|spec| spec.cache) {
-        match fs::read(&store_path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
-            Err(error) => {
-                return Err(error).with_context(|| format!("reading {}", store_path.display()));
+    for (flag, selection) in [
+        ("--refresh-commands", options.refresh),
+        ("--cached-commands", options.cached),
+    ] {
+        if let Some(Some(names)) = selection {
+            for name in &names.0 {
+                ensure!(
+                    commands.contains_key(name),
+                    "{flag} names unknown command {name:?}"
+                );
             }
         }
-    } else {
-        BTreeMap::new()
-    };
+    }
+    let store_path = cache.directory.join("commands.json");
+    let mut store: BTreeMap<String, Entry> =
+        if options.cached.is_some() || commands.values().any(|spec| spec.cache) {
+            match fs::read(&store_path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+                Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
+                Err(error) => {
+                    return Err(error).with_context(|| format!("reading {}", store_path.display()));
+                }
+            }
+        } else {
+            BTreeMap::new()
+        };
+    for name in commands
+        .keys()
+        .filter(|name| selected(options.cached, name))
+    {
+        ensure!(
+            store.contains_key(name),
+            "--cached-commands: no saved result for command {name:?} in {}",
+            store_path.display()
+        );
+    }
     let mut changed = false;
     let environment = Environment::new(options.project_only);
     let mut executables = BTreeMap::new();
     let values = commands
         .into_iter()
         .map(|(key, spec)| {
+            if selected(options.cached, &key) {
+                let result = store[&key].stdout.clone();
+                return Ok((key, result));
+            }
             let origin = &origins[&key];
             let mut resolve_one = || -> Result<String> {
                 let shell = match &spec.run {
@@ -147,7 +231,7 @@ pub fn resolve(
                     }
                 }
                 let identity = identity.finalize().to_hex().to_string();
-                if !options.refresh
+                if !selected(options.refresh, &key)
                     && let Some(entry) = store.get(&key)
                     && entry.spec == identity
                     && entry.inputs == inputs

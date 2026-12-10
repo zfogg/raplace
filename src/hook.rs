@@ -1,5 +1,5 @@
 use crate::Cli;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use std::{fs, path::Path, process::Command};
 
 const HOOKS: &[&str] = &["pre-commit", "post-checkout", "post-merge", "post-rewrite"];
@@ -15,6 +15,10 @@ fn quote(path: &Path) -> Result<String> {
 }
 
 pub fn run(cli: &Cli, install: bool, check_staged: bool) -> Result<()> {
+    ensure!(
+        !check_staged || cli.cached_commands.is_none(),
+        "--check-staged cannot use --cached-commands because it renders a fresh checkout of the Git index"
+    );
     if check_staged && !install {
         return staged(cli);
     }
@@ -53,17 +57,19 @@ pub fn run(cli: &Cli, install: bool, check_staged: bool) -> Result<()> {
     if let Some(jobs) = cli.jobs {
         script.push_str(&format!(" --jobs {jobs}"));
     }
-    if cli.no_project {
-        script.push_str(" --no-project");
+    if cli.config_types != crate::config::Types::default() {
+        script.push_str(&format!(" --config-types={}", cli.config_types));
+    }
+    for argument in command_arguments(cli) {
+        script.push(' ');
+        script.push_str(&quote(Path::new(&argument))?);
     }
     if cli.encoding != crate::encoding::Encoding::Utf8 {
         script.push_str(&format!(" --encoding={}", cli.encoding.name()));
     }
     for (enabled, flag) in [
-        (cli.project_only, " --project-only"),
         (cli.verify_content, " --verify-content"),
         (cli.allow_overwrite, " --allow-overwrite"),
-        (cli.refresh_commands, " --refresh-commands"),
     ] {
         if enabled {
             script.push_str(flag);
@@ -128,9 +134,21 @@ pub fn run(cli: &Cli, install: bool, check_staged: bool) -> Result<()> {
     Ok(())
 }
 
-fn staged(cli: &Cli) -> Result<()> {
-    use anyhow::ensure;
+fn command_arguments(cli: &Cli) -> impl Iterator<Item = String> + '_ {
+    [
+        ("--refresh-commands", &cli.refresh_commands),
+        ("--cached-commands", &cli.cached_commands),
+    ]
+    .into_iter()
+    .filter_map(|(flag, selection)| {
+        selection.as_ref().map(|names| match names {
+            Some(names) => format!("{flag}={names}"),
+            None => flag.to_owned(),
+        })
+    })
+}
 
+fn staged(cli: &Cli) -> Result<()> {
     for path in std::iter::once(&cli.output)
         .chain(cli.config_file.iter())
         .chain(cli.config_dir.iter())
@@ -139,7 +157,7 @@ fn staged(cli: &Cli) -> Result<()> {
         crate::config::relative(path)?;
     }
     ensure!(
-        !cli.no_project,
+        cli.config_types.contains(crate::config::Kind::Project),
         "staged checks require tracked project configuration"
     );
     let scratch = tempfile::tempdir()?;
@@ -163,7 +181,7 @@ fn staged(cli: &Cli) -> Result<()> {
     let mut render = Command::new(std::env::current_exe()?);
     render
         .current_dir(&tree)
-        .args(["render", "--project-only", "--check", "--output"])
+        .args(["render", "--config-types=project", "--check", "--output"])
         .arg(&cli.output)
         .arg("--cache-dir")
         .arg(scratch.path().join("cache"))
@@ -186,6 +204,7 @@ fn staged(cli: &Cli) -> Result<()> {
     if let Some(jobs) = cli.jobs {
         render.arg(format!("--jobs={jobs}"));
     }
+    render.args(command_arguments(cli));
     ensure!(render.status()?.success(), "staged outputs need updating");
     Ok(())
 }

@@ -310,7 +310,7 @@ inline = {{ base64 = "{}" }}
     .concat();
     fs::write(project.join("template/key.bin.j2"), template).unwrap();
     for config in [
-        &["--no-project"][..],
+        &["--config-types=system,user"][..],
         &["--config-file", "~/.raplace/config.toml"],
     ] {
         success(

@@ -29,12 +29,12 @@ The [template language reference](docs/template-language-reference.md) covers Mi
 | `--config-file FILE` | Select a TOML config explicitly. `--config` is an alias. |
 | `--config-dir DIR` | Load TOML from a config directory. Project discovery defaults to `.raplace/`. Can be combined with `--config-file`. |
 | `--config-dir-recur-limit N` | Scan up to N nested config directories. Defaults to 6. Use 0 for files in the config directory itself. |
-| `--no-project` | Skip project discovery and use only user and system config. At least one template value must come from those files. Leave out `--config-file` and `--config-dir` in this mode. |
+| `--config-types TYPES` | Select comma-separated config types. Defaults to `system,user,project`. Add `parent` to load ancestor configs. |
 | `--env FILE` | Add a dotenv override after the configured files. Repeat it to add more layers. |
 | `--output DIR` | Write generated files under this directory. Relative paths start at the project root, which is also the default output directory. |
-| `--project-only` | Use project configuration and dotenv files named with `--env`. |
 | `--verify-content` | Compare file bytes even when timestamps match. |
-| `--refresh-commands` | Run cached commands again and replace their results. |
+| `--refresh-commands [NAMES]` | Rerun all commands or just the named comma-separated command variables. |
+| `--cached-commands [NAMES]` | Read saved stdout for all commands or the listed names. A missing result is an error. |
 | `--check` | Report stale, missing, or obsolete generated files. |
 | `--allow-overwrite` | Replace files the render cache does not own. |
 | `--manifest FILE` | Write the known input and output paths as JSON. |
@@ -79,7 +79,16 @@ export RAPLACE_JOBS=4
 raplace render --encoding binary --output build-binary/generated --cache-dir build-binary/raplace
 
 # Render a scratch directory using only user and system config.
-raplace render --no-project --root ./scratch
+raplace render --config-types=system,user --root ./scratch
+
+# Use only repository config and a release dotenv file you select.
+raplace render --config-types=project --env release.env
+
+# Include any parent configs before the nearest project config.
+raplace render --config-types=system,user,parent,project
+
+# Refresh one generated value and keep using the saved result for another.
+raplace render --refresh-commands=version --cached-commands=source_listing
 
 # Inspect the CMake module on stdout.
 raplace cmake
@@ -162,7 +171,7 @@ Sometimes the same string has to go into a Bash argument, a Vim command, or a C 
 
 ```
 
-Once `raplace.toml` starts getting crowded, make a `.raplace/` directory. I can keep palette values in `palette.toml`, help strings in `help.toml`, and give the project’s main config a home at `.raplace/config.toml`. Raplace reads the project's main config first. In an ordinary project directory it’s called `raplace.toml`. Inside `.raplace/` it’s called `config.toml`. User and system configuration files load after the project, in that order.
+Once `raplace.toml` starts getting crowded, make a `.raplace/` directory. I can keep palette values in `palette.toml`, help strings in `help.toml`, and give the project’s main config a home at `.raplace/config.toml`. Raplace reads the project's main config before its fragments. In an ordinary project directory it’s called `raplace.toml`. Inside `.raplace/` it’s called `config.toml`. System and user configs load before project config. Opt-in parent configs load between user and project configs.
 
 If you create `.raplace/` alongside `raplace.toml`, Raplace offers to move the main file into `.raplace/config.toml`. A `raplace.toml` already inside `.raplace/` gets the same offer. Type `y` and press Enter to move it and keep going. Enter on its own, `n`, or closed stdin stops the run. If two files could be the main config, move or remove one before running again.
 
@@ -170,7 +179,7 @@ The remaining `.toml` files are sorted by a keyed BLAKE3 hash of their names rel
 
 Use `raplace render --config-file raplace.toml` or `raplace render --config-dir .raplace/` to choose your inputs explicitly. Pass both to load the file before the directory. `raplace --create-config` prints a starter to stdout. `raplace --create-config raplace.toml` writes it and asks `[y/N]` if the file already exists.
 
-Run `raplace render` from any subdirectory. Raplace walks up to the nearest project config. Use `raplace render --no-project` to work with user and system config only. The [configuration reference](docs/config-file-reference.md#user-and-system-layers) lists platform paths and `config.d/` rules.
+Run `raplace render` from any subdirectory. Raplace walks up to the nearest project config. Use `raplace render --config-types=system,user` to work with user and system config only. The [configuration reference](docs/config-file-reference.md#user-and-system-layers) lists platform paths and `config.d/` rules.
 
 ## Let the build and Git run it
 

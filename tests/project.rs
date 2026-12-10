@@ -306,7 +306,7 @@ raplace_prepare_host(tool)
 if(NOT tool STREQUAL RAPLACE_EXECUTABLE)
   message(FATAL_ERROR "Did not select the prebuilt host executable")
 endif()
-raplace_render(SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}" CONFIG_FILE base.toml
+raplace_render(SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}" CONFIG_TYPES project CONFIG_FILE base.toml
   ENCODING ascii ENV preview.env OUTPUT_DIR "rendered files" CACHE_DIR archive)
 set(mode)
 if(CHECK)
@@ -348,7 +348,12 @@ raplace_publish_snapshots(${mode} GENERATED_DIR "${CMAKE_CURRENT_LIST_DIR}/rende
         Command::new("cmake")
             .current_dir(dir)
             .arg(format!("-DRAPLACE_EXECUTABLE={BIN}"))
-            .args(["-DSCOPE=web", "-P", "Raplace.cmake"])
+            .args([
+                "-DSCOPE=web",
+                "-DCONFIG_TYPES=project",
+                "-P",
+                "Raplace.cmake",
+            ])
             .output()
             .unwrap(),
     );
@@ -698,7 +703,7 @@ fn safe_outputs_checked_content_and_partial_manifest() {
     );
     write(root, "result", "handwritten");
     let run_render = |extra: &[&str]| {
-        let mut args = vec!["render", "--cache-dir", "cache", "--project-only"];
+        let mut args = vec!["render", "--cache-dir", "cache", "--config-types=project"];
         args.extend_from_slice(extra);
         run(root, BIN, &args)
     };
