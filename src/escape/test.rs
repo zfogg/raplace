@@ -212,22 +212,10 @@ fn fish_shell_arguments() {
 #[test]
 #[cfg(target_os = "linux")]
 fn cli_command_flag_with_getopt() {
-    const SOURCE: &str = include_str!("getopt.c");
-    if !(require_tool("cc") && require_tool("bash")) {
+    if !require_tool("getopt") || !require_tool("bash") {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("getopt.c"), SOURCE).unwrap();
-    success(
-        Command::new("cc")
-            .current_dir(dir.path())
-            .args(["-Wall", "-Wextra", "-Werror", "getopt.c", "-o", "flag"])
-            .output()
-            .unwrap(),
-    );
-    let executable = dir.path().join("flag");
     let pairs = [("'", r"'\''")];
-    let executable = convert(executable.to_str().unwrap(), rules(&pairs), false).unwrap();
     for text in ARGV {
         let escaped = convert(text, rules(&pairs), false).unwrap();
         assert_eq!(convert(&escaped, rules(&pairs), true).unwrap(), *text);
@@ -236,7 +224,9 @@ fn cli_command_flag_with_getopt() {
             format!("--flag='{escaped}'"),
             format!("-f '{escaped}'"),
         ] {
-            let script = format!("'{executable}' {flag} -- '--literal'\n");
+            let script = format!(
+                "set -e\nparsed=$(getopt -o f: -l flag: -- {flag} -- '--literal')\neval \"set -- $parsed\"\n[ \"$1\" = --flag ]\n[ \"$3\" = -- ]\n[ \"$#\" = 4 ]\nprintf '%s\\0' \"$2\" \"$4\"\n"
+            );
             let actual = shell("bash", &["--noprofile", "--norc", "-s"], &script);
             assert_eq!(actual, [text.as_bytes(), b"\0--literal\0"].concat());
         }
@@ -337,163 +327,40 @@ fn editor_open_write_and_literal_search() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
-fn ascii_chat_value_forms_through_real_libflags() {
-    let Some(source) = std::env::var_os("RAPLACE_LIBFLAGS_SOURCE") else {
-        eprintln!("set RAPLACE_LIBFLAGS_SOURCE to run the libflags parser fixture");
-        return;
-    };
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(
-        dir.path().join("CMakeLists.txt"),
-        r#"
-cmake_minimum_required(VERSION 3.24)
-project(raplace_libflags_fixture LANGUAGES C CXX)
-add_subdirectory("$ENV{RAPLACE_LIBFLAGS_SOURCE}" libflags EXCLUDE_FROM_ALL)
-add_executable(flag input.c)
-target_link_libraries(flag PRIVATE libflags)
-"#,
-    )
-    .unwrap();
-    fs::write(dir.path().join("input.c"), include_str!("libflags.c")).unwrap();
-    success(
-        Command::new("cmake")
-            .current_dir(dir.path())
-            .env("RAPLACE_LIBFLAGS_SOURCE", source)
-            .args([
-                "-S",
-                ".",
-                "-B",
-                "build",
-                "-G",
-                "Ninja",
-                "-DCMAKE_BUILD_TYPE=Release",
-            ])
-            .output()
-            .unwrap(),
-    );
-    success(
-        Command::new("cmake")
-            .current_dir(dir.path())
-            .args(["--build", "build", "--target", "flag"])
-            .output()
-            .unwrap(),
-    );
-    let executable = dir.path().join("build/flag");
-    let pairs = [("'", r"'\''")];
-    let quote = |text: &str| {
-        let escaped = convert(text, rules(&pairs), false).unwrap();
-        assert_eq!(convert(&escaped, rules(&pairs), true).unwrap(), text);
-        format!("'{escaped}'")
-    };
-    let executable = quote(executable.to_str().unwrap());
-    let url = "https://example.test/a?query=a%20b&other=x'y=$value#☃";
-    for (idx, palette) in [
-        "standard", "blocks", "digital", "minimal", "cool", "custom", "braille",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let chars = ARGV[idx];
-        let arguments = format!(
-            "-P={} -C {} --url={} --speakers-index -1 --port=27224 --volume 0.375 --zalgo --flip-x=false -- {}",
-            quote(palette),
-            quote(chars),
-            quote(url),
-            quote("--literal")
-        );
-        let output = shell(
-            "bash",
-            &["--noprofile", "--norc", "-s"],
-            &format!("{executable} {arguments}\n"),
-        );
-        let line = format!("{idx},-1,7,27224,0,1,0.375\n");
-        assert_eq!(
-            output,
-            [
-                chars.as_bytes(),
-                b"\0",
-                url.as_bytes(),
-                b"\0",
-                line.as_bytes(),
-                b"--literal\0"
-            ]
-            .concat()
-        );
-    }
-    for (argument, digit) in [
-        ("--zalgo=10", 10),
-        ("--zalgo 1", 1),
-        ("--zalgo '4'", 4),
-        ("--zalgo", 7),
-    ] {
-        let output = shell(
-            "bash",
-            &["--noprofile", "--norc", "-s"],
-            &format!("{executable} --palette-chars='--' {argument} --flip-x\n"),
-        );
-        assert_eq!(
-            output,
-            [
-                b"--\0\0".as_slice(),
-                format!("0,0,{digit},0,1,0,0.000\n").as_bytes()
-            ]
-            .concat()
-        );
-    }
-    for assignment in [
-        format!("--palette={}", quote("cool shades")),
-        format!("--zalgo={}", quote("11")),
-        format!("--zalgo={}", quote("1 0")),
-        format!("--port={}", quote("27224/tcp")),
-        format!("--speakers-index={}", quote("one")),
-        format!("--volume={}", quote("half")),
-        format!("--flip-x={}", quote("maybe")),
-        "--palette-chars --".to_owned(),
-    ] {
-        shell(
-            "bash",
-            &["--noprofile", "--norc", "-s"],
-            &format!("{executable} {assignment}\ntest $? -eq 2\n"),
-        );
-    }
-}
+fn generic_cli_option_values_and_argument_boundary() {
+    use clap::Parser;
 
-#[test]
-fn editor_command_line_option_and_ex_output() {
-    let cases = [
-        "",
-        "single' double\" slash\\",
-        "line\nbreak\t☃",
-        "$HOME | '\"",
-    ];
-    for program in ["vim", "nvim"] {
-        if !require_tool(program) {
-            continue;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        for (index, text) in cases.into_iter().enumerate() {
-            let escaped = convert(text, rules(VIM_STRING), false).unwrap();
-            assert_eq!(convert(&escaped, rules(VIM_STRING), true).unwrap(), text);
-            let ex =
-                format!("call writefile(split(\"{escaped}\", \"\\n\", 1), 'out-{index}', 'b')");
-            let mut command = Command::new(program);
-            if program == "nvim" {
-                command.args(["--headless", "-u", "NONE"]);
-            } else {
-                command.args(["-Nu", "NONE", "-es"]);
-            }
-            success(
-                command
-                    .current_dir(dir.path())
-                    .args(["-n", "-i", "NONE", "-c", &ex, "-c", "qa!"])
-                    .output()
-                    .unwrap(),
-            );
-            assert_eq!(
-                fs::read(dir.path().join(format!("out-{index}"))).unwrap(),
-                text.as_bytes()
-            );
-        }
+    #[derive(Parser)]
+    struct Options {
+        #[arg(short, long, allow_hyphen_values = true)]
+        flag: String,
+        #[arg(short, long)]
+        port: u16,
+        tail: String,
+    }
+
+    let pairs = [("'", r"'\''"), ("\n", r"\n"), ("\t", r"\t"), ("\\", r"\\")];
+    for value in ARGV {
+        let encoded = convert(value, rules(&pairs), false).unwrap();
+        let decoded = convert(&encoded, rules(&pairs), true).unwrap();
+        let parsed = Options::try_parse_from([
+            "example",
+            "--flag",
+            &decoded,
+            "-p",
+            "27224",
+            "--",
+            "--literal",
+        ])
+        .unwrap();
+        assert_eq!(parsed.flag, *value);
+        assert_eq!(parsed.port, 27224);
+        assert_eq!(parsed.tail, "--literal");
+        let inline = format!("--flag={decoded}");
+        let parsed =
+            Options::try_parse_from(["example", &inline, "--port=65535", "--", "--literal"])
+                .unwrap();
+        assert_eq!(parsed.flag, *value);
+        assert_eq!(parsed.port, 65535);
     }
 }

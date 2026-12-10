@@ -227,6 +227,6 @@ python scripts/benchmark.py run /tmp/raplace-raw --raplace "$PWD/target/release/
 
 ## Tests
 
-`cargo test --locked` covers rendering, Git hooks, and incremental CMake/Ninja builds. The escaping tests exercise real Bash, Zsh, Fish, Vim, Neovim, and GNU `getopt_long`. On Linux, set `RAPLACE_REQUIRE_TOOLS=1` to require the external tools. Point `RAPLACE_LIBFLAGS_SOURCE` at a recursive checkout of libflags to run the ascii-chat argument cases against the real parser.
+`cargo test --locked` covers rendering, Git hooks, and incremental CMake/Ninja builds. The escaping tests exercise real Bash, Zsh, Fish, Vim, Neovim, and GNU `getopt`. On Linux, set `RAPLACE_REQUIRE_TOOLS=1` to require the external tools. The argument tests also exercise a generic Rust CLI parser.
 
 Run the opt-in rendering benchmark with `cargo test --release --locked --test stress -- --ignored --nocapture`. It reports median CLI render times with one worker and with all available logical CPUs, then runs a larger workload with one fewer worker. It requires at least two logical CPUs. To watch system-wide usage per logical CPU on Windows, run `typeperf '\Processor Information(*)\% Processor Time' -si 1` in a second terminal and look at the samples between `Stress start` and `Stress end`.
