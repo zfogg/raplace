@@ -225,7 +225,7 @@ fn cli_command_flag_with_getopt() {
             format!("-f '{escaped}'"),
         ] {
             let script = format!(
-                "set -e\nparsed=$(getopt -o f: -l flag: -- {flag} -- '--literal')\neval \"set -- $parsed\"\n[ \"$1\" = --flag ]\n[ \"$3\" = -- ]\n[ \"$#\" = 4 ]\nprintf '%s\\0' \"$2\" \"$4\"\n"
+                "set -e\nparsed=$(getopt -o f: -l flag: -- {flag} -- '--literal')\neval \"set -- $parsed\"\ncase \"$1\" in --flag|-f) ;; *) exit 1 ;; esac\n[ \"$3\" = -- ]\n[ \"$#\" = 4 ]\nprintf '%s\\0' \"$2\" \"$4\"\n"
             );
             let actual = shell("bash", &["--noprofile", "--norc", "-s"], &script);
             assert_eq!(actual, [text.as_bytes(), b"\0--literal\0"].concat());
