@@ -155,7 +155,8 @@ endfunction()
 # raplace_add_target(<name> [ALL] [EXECUTABLE <path>] [SOURCE_DIR <dir>]
 #   [OUTPUT_DIR <dir>] [CACHE_DIR <dir> | CACHE_FILE <path>] [CONFIG_FILE <path>]
 #   [CONFIG_DIR <dir>] [ENCODING <utf8|ascii|binary>] [ENV <path>...]
-#   [OUTPUTS <file>...])
+#   [PROJECT_ONLY] [VERIFY_CONTENT] [ALLOW_OVERWRITE]
+#   [MANIFEST <file>] [TRACK_INPUTS] [OUTPUTS <file>...])
 #
 # OUTPUTS are relative to OUTPUT_DIR unless absolute. Declare the files consumed
 # by the generator, then add_dependencies(consumer <name>).

@@ -38,7 +38,10 @@ impl Environment {
     pub fn new(project_only: bool) -> Self {
         Self {
             project_only,
-            ..Self::default()
+            #[cfg(unix)]
+            account: std::cell::OnceCell::new(),
+            #[cfg(unix)]
+            path: std::cell::OnceCell::new(),
         }
     }
 

@@ -432,11 +432,11 @@ impl<'a> Cache<'a> {
 
     pub fn commit(&self, index: &Index) -> Result<()> {
         let dir = &self.location.directory;
-        if let Some(file) = &self.location.file {
-            if dir.join("archive.next").try_exists()? {
-                crate::render::write(&dir.join("index.next"), &serde_json::to_vec(index)?)?;
-                return finish_replacement(dir, file);
-            }
+        if let Some(file) = &self.location.file
+            && dir.join("archive.next").try_exists()?
+        {
+            crate::render::write(&dir.join("index.next"), &serde_json::to_vec(index)?)?;
+            return finish_replacement(dir, file);
         }
         if index == &self.index {
             return Ok(());
