@@ -1,6 +1,6 @@
 {
   "name": "raplace",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "JavaScript/Node.js interface and binary bootstrapper for Raplace",
   "type": "module",
   "repository": {

@@ -31,8 +31,9 @@ jobs:
           set -euo pipefail
           cargo_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
           cmake_version="$(sed -n 's/^project(raplace VERSION \([^ )]*\).*/\1/p' CMakeLists.txt | head -n 1)"
-          if [ -z "${cargo_version}" ] || [ "${cargo_version}" != "${cmake_version}" ]; then
-            echo "Version mismatch: Cargo.toml=${cargo_version} CMakeLists.txt=${cmake_version}" >&2
+          pkg_version="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n 1)"
+          if [ -z "${cargo_version}" ] || [ "${cargo_version}" != "${cmake_version}" ] || [ "${cargo_version}" != "${pkg_version}" ]; then
+            echo "Version mismatch: Cargo.toml=${cargo_version} CMakeLists.txt=${cmake_version} package.json=${pkg_version}" >&2
             exit 1
           fi
 
@@ -67,42 +68,24 @@ jobs:
             archive: tar.gz
             ext: ""
             musl: true
-            cross: false
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             archive: tar.gz
             ext: ""
             musl: true
-            cross: false
-          - platform: darwin-amd64
-            runner: macos-latest
-            target: x86_64-apple-darwin
-            archive: tar.gz
-            ext: ""
-            musl: false
-            cross: true
-          - platform: darwin-arm64
-            runner: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
-            ext: ""
-            musl: false
-            cross: false
           - platform: windows-amd64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
             ext: ".exe"
             musl: false
-            cross: false
           - platform: windows-arm64
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             archive: zip
             ext: ".exe"
             musl: false
-            cross: false
 
     steps:
       - name: Checkout code
@@ -120,8 +103,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
 
-      - name: Run tests
-        if: "!matrix.cross"
+      - name: Run Rust tests
         shell: bash
         run: cargo test --locked
 
@@ -145,13 +127,16 @@ jobs:
             echo "${info}"
             echo "${info}" | grep -E "statically linked|static-pie linked"
           fi
-          if [ "${{ matrix.cross }}" = "true" ]; then
-            if command -v lipo >/dev/null 2>&1; then
-              lipo -archs "${bin}" | grep -qx "x86_64"
-            fi
-          else
-            "${bin}" --version
-          fi
+          "${bin}" --version
+
+      - name: Run JS interface tests
+        if: matrix.platform == 'linux-amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/release
+          cp "target/${{ matrix.target }}/release/raplace" target/release/raplace
+          node --test js/raplace.test.mjs
 
       - name: Package tar.gz archive
         if: matrix.archive == 'tar.gz'
@@ -181,9 +166,54 @@ jobs:
           path: dist/raplace-*
           if-no-files-found: error
 
+  build-darwin:
+    name: Build darwin (arm64 + amd64)
+    needs: [meta]
+    runs-on: macos-15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+      - name: Build and verify both macOS architectures
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for pair in "darwin-arm64:aarch64-apple-darwin:arm64" "darwin-amd64:x86_64-apple-darwin:x86_64"; do
+            IFS=':' read -r platform target arch <<< "${pair}"
+            cargo build --release --locked --target "${target}"
+            bin="target/${target}/release/raplace"
+            test -f "${bin}"
+            lipo -archs "${bin}" | grep -qx "${arch}"
+            if [ "${arch}" = "arm64" ]; then
+              "${bin}" --version
+            fi
+            rm -rf stage
+            mkdir -p stage
+            cp "${bin}" stage/raplace
+            cp README.md stage/README.md
+            chmod +x stage/raplace
+            tar -C stage -czf "dist/raplace-${{ needs.meta.outputs.tag }}-${platform}.tar.gz" raplace README.md
+          done
+
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v5
+        with:
+          name: raplace-darwin
+          path: dist/raplace-*
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    needs: [meta, build]
+    needs: [meta, build, build-darwin]
     if: needs.meta.outputs.is_release == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -198,11 +228,22 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Generate SHA256SUMS.txt
+      - name: Verify all 6 platform archives are present
         shell: bash
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
           set -euo pipefail
           cd dist
+          for asset in \
+            "raplace-${TAG}-linux-amd64.tar.gz" \
+            "raplace-${TAG}-linux-arm64.tar.gz" \
+            "raplace-${TAG}-darwin-amd64.tar.gz" \
+            "raplace-${TAG}-darwin-arm64.tar.gz" \
+            "raplace-${TAG}-windows-amd64.zip" \
+            "raplace-${TAG}-windows-arm64.zip"; do
+            test -f "${asset}"
+          done
           LC_ALL=C sha256sum raplace-*.tar.gz raplace-*.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
