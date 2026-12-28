@@ -1,0 +1,32 @@
+{
+  "name": "raplace",
+  "version": "0.2.0",
+  "description": "JavaScript/Node.js interface and binary bootstrapper for Raplace",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zfogg/raplace.git"
+  },
+  "main": "./js/raplace.mjs",
+  "types": "./js/raplace.d.ts",
+  "exports": {
+    ".": {
+      "types": "./js/raplace.d.ts",
+      "import": "./js/raplace.mjs"
+    }
+  },
+  "bin": {
+    "raplace": "./js/raplace.mjs"
+  },
+  "files": [
+    "js/raplace.mjs",
+    "js/raplace.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test js/raplace.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
