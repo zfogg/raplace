@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, delimiter, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -59,11 +59,41 @@ export function platformSpec(platform = process.platform, arch = process.arch) {
   };
 }
 
+const SELF_REALPATH = (() => {
+  try {
+    return realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return fileURLToPath(import.meta.url);
+  }
+})();
+
+function isSelfShim(executable) {
+  try {
+    return realpathSync(executable) === SELF_REALPATH;
+  } catch {
+    return false;
+  }
+}
+
+function findOnPath(binName, env = process.env) {
+  const pathVar = env.PATH || env.Path || "";
+  const matches = [];
+  for (const dir of pathVar.split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, binName);
+    if (existsSync(candidate) && !isSelfShim(candidate)) {
+      matches.push(candidate);
+    }
+  }
+  return matches;
+}
+
 export function checkBinary(executable, minVersion = DEFAULT_VERSION, env = process.env) {
-  if (!executable) return null;
+  if (!executable || isSelfShim(executable)) return null;
+  const probeEnv = { ...env, RAPLACE_JS_PROBING: "1" };
   const versionRun = spawnSync(executable, ["--version"], {
     encoding: "utf8",
-    env,
+    env: probeEnv,
     stdio: ["ignore", "pipe", "ignore"],
   });
   if (versionRun.error || versionRun.status !== 0) return null;
@@ -73,7 +103,7 @@ export function checkBinary(executable, minVersion = DEFAULT_VERSION, env = proc
 
   const helpRun = spawnSync(executable, ["render", "--help"], {
     encoding: "utf8",
-    env,
+    env: probeEnv,
     stdio: ["ignore", "pipe", "ignore"],
   });
   if (
@@ -268,7 +298,7 @@ export async function resolveBinary(options = {}) {
         ...(process.platform === "win32"
           ? [resolve(home, "bin/raplace.exe")]
           : [resolve(home, ".local/bin/raplace")]),
-        spec.binName,
+        ...findOnPath(spec.binName, env),
       ]),
   ];
 
@@ -517,6 +547,9 @@ function isDirectInvocation() {
 }
 
 if (isDirectInvocation()) {
+  if (process.env.RAPLACE_JS_PROBING === "1") {
+    process.exit(127);
+  }
   runCli().catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
