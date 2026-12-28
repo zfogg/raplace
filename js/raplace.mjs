@@ -20,7 +20,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 export const DEFAULT_REPO = "zfogg/raplace";
-export const DEFAULT_VERSION = "0.2.1";
+export const DEFAULT_VERSION = "0.2.2";
 
 const NATIVE_COMMANDS = new Set([
   "render",

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(raplace VERSION 0.2.1 LANGUAGES NONE)
+project(raplace VERSION 0.2.2 LANGUAGES NONE)
 
 include(GNUInstallDirs)
 include(CTest)

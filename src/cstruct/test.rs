@@ -341,7 +341,8 @@ static const struct settings option = {initializer};
 int main(void) {{
     const unsigned char expected[] = {{0x72, 0xC3, 0xA5}};
     return memcmp(option.tag.bytes, expected, sizeof expected) != 0;
-}}"#
+}}
+"#
     );
     let compiled = compile(compiler, dir.path(), &valid, true);
     assert!(
