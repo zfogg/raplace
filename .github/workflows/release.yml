@@ -1,0 +1,226 @@
+name: Release binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    name: Resolve release metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.info.outputs.tag }}
+      version: ${{ steps.info.outputs.version }}
+      is_release: ${{ steps.info.outputs.is_release }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Read and validate versions
+        id: info
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          cmake_version="$(sed -n 's/^project(raplace VERSION \([^ )]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+          if [ -z "${cargo_version}" ] || [ "${cargo_version}" != "${cmake_version}" ]; then
+            echo "Version mismatch: Cargo.toml=${cargo_version} CMakeLists.txt=${cmake_version}" >&2
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            tag_version="${tag#v}"
+            if [ "${tag_version}" != "${cargo_version}" ]; then
+              echo "Tag ${tag} does not match Cargo.toml version ${cargo_version}" >&2
+              exit 1
+            fi
+            is_release="true"
+          else
+            tag="v${cargo_version}"
+            is_release="false"
+          fi
+
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "version=${cargo_version}" >> "${GITHUB_OUTPUT}"
+          echo "is_release=${is_release}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: [meta]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            archive: tar.gz
+            ext: ""
+            musl: true
+            cross: false
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            archive: tar.gz
+            ext: ""
+            musl: true
+            cross: false
+          - platform: darwin-amd64
+            runner: macos-latest
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            ext: ""
+            musl: false
+            cross: true
+          - platform: darwin-arm64
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            ext: ""
+            musl: false
+            cross: false
+          - platform: windows-amd64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            ext: ".exe"
+            musl: false
+            cross: false
+          - platform: windows-arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            archive: zip
+            ext: ".exe"
+            musl: false
+            cross: false
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install musl toolchain
+        if: matrix.musl
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Run tests
+        if: "!matrix.cross"
+        shell: bash
+        run: cargo test --locked
+
+      - name: Build release binary
+        shell: bash
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "${{ matrix.target }}"
+
+      - name: Verify binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/release/raplace${{ matrix.ext }}"
+          test -f "${bin}"
+          if [ "${{ matrix.musl }}" = "true" ]; then
+            info="$(file "${bin}")"
+            echo "${info}"
+            echo "${info}" | grep -E "statically linked|static-pie linked"
+          fi
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            if command -v lipo >/dev/null 2>&1; then
+              lipo -archs "${bin}" | grep -qx "x86_64"
+            fi
+          else
+            "${bin}" --version
+          fi
+
+      - name: Package tar.gz archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          cp "target/${{ matrix.target }}/release/raplace" stage/raplace
+          cp README.md stage/README.md
+          chmod +x stage/raplace
+          tar -C stage -czf "dist/raplace-${{ needs.meta.outputs.tag }}-${{ matrix.platform }}.tar.gz" raplace README.md
+
+      - name: Package zip archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist, stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/raplace.exe" stage/raplace.exe
+          Copy-Item README.md stage/README.md
+          Compress-Archive -Path stage/raplace.exe, stage/README.md -DestinationPath "dist/raplace-${{ needs.meta.outputs.tag }}-${{ matrix.platform }}.zip" -Force
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v5
+        with:
+          name: raplace-${{ matrix.platform }}
+          path: dist/raplace-*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, build]
+    if: needs.meta.outputs.is_release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all release assets
+        uses: actions/download-artifact@v5
+        with:
+          pattern: raplace-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C sha256sum raplace-*.tar.gz raplace-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/raplace-*"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" dist/* \
+              --title "raplace ${TAG}" \
+              --generate-notes
+          fi
