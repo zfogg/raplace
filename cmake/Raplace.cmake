@@ -3,23 +3,185 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 endif()
 include_guard(GLOBAL)
 
-# raplace_prepare_host(<result> [EXECUTABLE <path>] [PACKAGE_DIR <dir>]
-#   [TARGET_DIR <dir>])
+get_filename_component(_RAPLACE_MODULE_DIR "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
+get_filename_component(_RAPLACE_SUBMODULE_ROOT "${_RAPLACE_MODULE_DIR}/.." ABSOLUTE)
+
+if(NOT DEFINED RAPLACE_USE_INSTALLED)
+  set(RAPLACE_USE_INSTALLED ON)
+endif()
+
+# raplace_check_version(<executable> <min_version> <out_ok> <out_version>)
 #
-# Resolve a prebuilt host executable or build Raplace from its Cargo source.
+# Query `<executable> --version` and verify it is Raplace >= <min_version>.
+# When <min_version> is empty, any valid `raplace X.Y.Z` output is accepted.
+function(raplace_check_version executable min_version out_ok out_version)
+  set(_ok FALSE)
+  set(_ver "")
+  if(executable AND EXISTS "${executable}")
+    execute_process(
+      COMMAND "${executable}" --version
+      OUTPUT_VARIABLE _out
+      ERROR_VARIABLE _err
+      RESULT_VARIABLE _rc
+      OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(_rc EQUAL 0 AND _out MATCHES "raplace[ \t]+([0-9]+\\.[0-9]+\\.[0-9]+)")
+      set(_ver "${CMAKE_MATCH_1}")
+      if(NOT min_version OR _ver VERSION_GREATER_EQUAL "${min_version}")
+        set(_ok TRUE)
+      endif()
+    endif()
+  endif()
+  set(${out_ok} "${_ok}" PARENT_SCOPE)
+  set(${out_version} "${_ver}" PARENT_SCOPE)
+endfunction()
+
+function(_raplace_default_target_dir result)
+  if(RAPLACE_TARGET_DIR)
+    set(${result} "${RAPLACE_TARGET_DIR}" PARENT_SCOPE)
+    return()
+  endif()
+  if(DEPENDENCY_CACHE_DIR)
+    cmake_host_system_information(RESULT _host_arch QUERY OS_PLATFORM)
+    string(TOLOWER "${_host_arch}" _host_arch)
+    if(_host_arch MATCHES "^(x86_64|amd64)$")
+      set(_host_arch amd64)
+    elseif(_host_arch MATCHES "^(aarch64|arm64)$")
+      set(_host_arch arm64)
+    endif()
+    if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+      set(_host_os macOS)
+    else()
+      set(_host_os "${CMAKE_HOST_SYSTEM_NAME}")
+    endif()
+    string(REGEX REPLACE "[^a-z0-9_.-]" "-" _host_arch "${_host_arch}")
+    set(${result} "${DEPENDENCY_CACHE_DIR}/build/${_host_os}-${_host_arch}/raplace" PARENT_SCOPE)
+    return()
+  endif()
+  set(${result} "${CMAKE_BINARY_DIR}/raplace/cargo" PARENT_SCOPE)
+endfunction()
+
+function(_raplace_find_installed result)
+  set(_hints)
+  if(CMAKE_HOST_WIN32)
+    if(DEFINED ENV{USERPROFILE} AND NOT "$ENV{USERPROFILE}" STREQUAL "")
+      list(APPEND _hints "$ENV{USERPROFILE}/bin")
+    endif()
+    if(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
+      list(APPEND _hints "$ENV{HOME}/bin")
+    endif()
+  else()
+    if(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
+      list(APPEND _hints "$ENV{HOME}/.local/bin")
+    endif()
+  endif()
+  unset(_raplace_installed_candidate CACHE)
+  find_program(_raplace_installed_candidate
+    NAMES raplace
+    HINTS ${_hints}
+    NO_CMAKE_FIND_ROOT_PATH)
+  set(_found "${_raplace_installed_candidate}")
+  unset(_raplace_installed_candidate CACHE)
+  if(_found)
+    set(${result} "${_found}" PARENT_SCOPE)
+  else()
+    set(${result} "" PARENT_SCOPE)
+  endif()
+endfunction()
+
+# raplace_prepare_host(<result> [EXECUTABLE <path>] [PACKAGE_DIR <dir>]
+#   [TARGET_DIR <dir>] [MIN_VERSION <ver>])
+#
+# Resolve a prebuilt or installed host Raplace executable meeting MIN_VERSION
+# (or RAPLACE_MIN_VERSION), or build Raplace from its Cargo source.
+#
+# Honors the following variables when the corresponding arguments are omitted:
+#   RAPLACE_EXECUTABLE        Explicit path to a prebuilt host executable
+#   RAPLACE_MIN_VERSION       Minimum required Raplace version (e.g. 0.2.0)
+#   RAPLACE_USE_INSTALLED     Prefer an installed `raplace` on PATH / ~/.local/bin
+#                             (Unix) or ~/bin (Windows); default ON
+#   RAPLACE_PACKAGE_DIR       Path to bundled Raplace crate (auto-detected when
+#                             included from the Raplace submodule)
+#   RAPLACE_TARGET_DIR        Cargo target dir (defaults to host dependency cache
+#                             when DEPENDENCY_CACHE_DIR is set, else
+#                             ${CMAKE_BINARY_DIR}/raplace/cargo)
+#   RAPLACE_CARGO_EXECUTABLE  Explicit Cargo executable path
+#   RAPLACE_CMAKE_UTILS_DIR   Optional cmake-utils path for fast host Cargo linking
+#
 # In script mode there is no configure-time dependency tracking.
 function(raplace_prepare_host result)
-  cmake_parse_arguments(PARSE_ARGV 1 HOST "" "EXECUTABLE;PACKAGE_DIR;TARGET_DIR" "")
+  cmake_parse_arguments(PARSE_ARGV 1 HOST "" "EXECUTABLE;PACKAGE_DIR;TARGET_DIR;MIN_VERSION" "")
   if(HOST_UNPARSED_ARGUMENTS OR HOST_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "Invalid arguments for raplace_prepare_host")
+  endif()
+  if(NOT HOST_MIN_VERSION AND RAPLACE_MIN_VERSION)
+    set(HOST_MIN_VERSION "${RAPLACE_MIN_VERSION}")
   endif()
   if(NOT HOST_EXECUTABLE)
     set(HOST_EXECUTABLE "${RAPLACE_EXECUTABLE}")
   endif()
   if(HOST_EXECUTABLE)
+    if(HOST_MIN_VERSION)
+      raplace_check_version("${HOST_EXECUTABLE}" "${HOST_MIN_VERSION}" _explicit_ok _explicit_ver)
+      if(NOT _explicit_ok)
+        set(_found_desc "${_explicit_ver}")
+        if(NOT _found_desc)
+          set(_found_desc "unknown version")
+        endif()
+        message(FATAL_ERROR
+          "Raplace executable '${HOST_EXECUTABLE}' is ${_found_desc}, "
+          "which does not meet the minimum required version ${HOST_MIN_VERSION}.")
+      endif()
+    endif()
     set("${result}" "${HOST_EXECUTABLE}" PARENT_SCOPE)
     return()
   endif()
+
+  if(NOT HOST_PACKAGE_DIR)
+    if(RAPLACE_PACKAGE_DIR)
+      set(HOST_PACKAGE_DIR "${RAPLACE_PACKAGE_DIR}")
+    elseif(EXISTS "${_RAPLACE_SUBMODULE_ROOT}/Cargo.toml")
+      set(HOST_PACKAGE_DIR "${_RAPLACE_SUBMODULE_ROOT}")
+    endif()
+  endif()
+
+  if(RAPLACE_USE_INSTALLED)
+    _raplace_find_installed(_installed)
+    if(_installed)
+      raplace_check_version("${_installed}" "${HOST_MIN_VERSION}" _installed_ok _installed_ver)
+      if(_installed_ok)
+        execute_process(COMMAND "${_installed}" render --help
+          OUTPUT_VARIABLE _usage ERROR_QUIET RESULT_VARIABLE _help_rc)
+        if(_help_rc EQUAL 0 AND _usage MATCHES "--cache-dir" AND _usage MATCHES "--config-types")
+          if(NOT CMAKE_SCRIPT_MODE_FILE)
+            message(STATUS "Using installed raplace ${_installed_ver}: ${_installed}")
+          endif()
+          set("${result}" "${_installed}" PARENT_SCOPE)
+          return()
+        endif()
+      endif()
+      if(HOST_PACKAGE_DIR AND HOST_MIN_VERSION)
+        set(_found_desc "${_installed_ver}")
+        if(NOT _found_desc)
+          set(_found_desc "unknown version")
+        endif()
+        if(NOT CMAKE_SCRIPT_MODE_FILE)
+          message(STATUS
+            "Installed raplace at ${_installed} (${_found_desc}) is below minimum "
+            "${HOST_MIN_VERSION}; building bundled raplace")
+        endif()
+      elseif(NOT HOST_PACKAGE_DIR AND HOST_MIN_VERSION)
+        set(_found_desc "${_installed_ver}")
+        if(NOT _found_desc)
+          set(_found_desc "unknown version")
+        endif()
+        message(FATAL_ERROR
+          "Installed raplace at '${_installed}' is ${_found_desc}, "
+          "which does not meet minimum required version ${HOST_MIN_VERSION}, "
+          "and no bundled Raplace PACKAGE_DIR was provided.")
+      endif()
+    endif()
+  endif()
+
   if(NOT HOST_PACKAGE_DIR)
     find_program(RAPLACE_HOST_PROGRAM NAMES raplace REQUIRED NO_CMAKE_FIND_ROOT_PATH)
     set("${result}" "${RAPLACE_HOST_PROGRAM}" PARENT_SCOPE)
@@ -31,14 +193,61 @@ function(raplace_prepare_host result)
     message(FATAL_ERROR "Raplace Cargo manifest not found at ${manifest}")
   endif()
   if(NOT HOST_TARGET_DIR)
-    set(HOST_TARGET_DIR "${CMAKE_BINARY_DIR}/raplace/cargo")
+    _raplace_default_target_dir(HOST_TARGET_DIR)
   endif()
   cmake_path(ABSOLUTE_PATH HOST_TARGET_DIR BASE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" NORMALIZE)
   find_program(RAPLACE_CARGO_EXECUTABLE NAMES cargo REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+
+  set(_cargo_linker_var "")
+  set(_cargo_linker_val "")
+  set(_cargo_rustflags_var "")
+  set(_cargo_rustflags_arg "")
+  set(_saved_linker FALSE)
+  set(_saved_rustflags FALSE)
+  set(_host_linker_cmake "")
+  foreach(_candidate IN ITEMS
+      "${RAPLACE_CMAKE_UTILS_DIR}/build_system/HostLinker.cmake"
+      "${HOST_PACKAGE_DIR}/deps/cmake-utils/build_system/HostLinker.cmake"
+      "${CMAKE_SOURCE_DIR}/deps/cmake-utils/build_system/HostLinker.cmake")
+    if(EXISTS "${_candidate}")
+      set(_host_linker_cmake "${_candidate}")
+      break()
+    endif()
+  endforeach()
+  if(_host_linker_cmake AND NOT CMAKE_HOST_WIN32)
+    include("${_host_linker_cmake}")
+    if(COMMAND cmake_utils_host_cargo_linker_env)
+      cmake_utils_host_cargo_linker_env(
+        _cargo_linker_var _cargo_linker_val
+        _cargo_rustflags_var _cargo_rustflags_arg)
+      if(_cargo_linker_var AND NOT DEFINED ENV{${_cargo_linker_var}})
+        set(ENV{${_cargo_linker_var}} "${_cargo_linker_val}")
+        set(_saved_linker TRUE)
+      endif()
+      if(_cargo_rustflags_var
+         AND NOT DEFINED ENV{${_cargo_rustflags_var}}
+         AND NOT DEFINED ENV{RUSTFLAGS})
+        set(ENV{${_cargo_rustflags_var}} "${_cargo_rustflags_arg}")
+        set(_saved_rustflags TRUE)
+      endif()
+    endif()
+  endif()
+
   execute_process(
     COMMAND "${RAPLACE_CARGO_EXECUTABLE}" build --release --locked
       --manifest-path "${manifest}" --target-dir "${HOST_TARGET_DIR}"
-    COMMAND_ERROR_IS_FATAL ANY)
+    RESULT_VARIABLE _cargo_rc)
+
+  if(_saved_linker)
+    unset(ENV{${_cargo_linker_var}})
+  endif()
+  if(_saved_rustflags)
+    unset(ENV{${_cargo_rustflags_var}})
+  endif()
+  if(NOT _cargo_rc EQUAL 0)
+    message(FATAL_ERROR "Failed to build bundled Raplace from ${manifest}")
+  endif()
+
   set(binary "${HOST_TARGET_DIR}/release/raplace")
   if(CMAKE_HOST_WIN32)
     string(APPEND binary ".exe")
@@ -258,7 +467,7 @@ endfunction()
 # same command as the target that refreshes those outputs during the build.
 function(raplace_configure_templates name)
   cmake_parse_arguments(PARSE_ARGV 1 RAP "INCLUDE_OUTPUT_DIR;PROJECT_ONLY;VERIFY_CONTENT"
-    "SOURCE_DIR;PACKAGE_DIR;EXECUTABLE;OUTPUT_VARIABLE;EXECUTABLE_VARIABLE;CONFIG_TYPES"
+    "SOURCE_DIR;PACKAGE_DIR;EXECUTABLE;MIN_VERSION;OUTPUT_VARIABLE;EXECUTABLE_VARIABLE;CONFIG_TYPES"
     "")
   if(RAP_UNPARSED_ARGUMENTS OR RAP_KEYWORDS_MISSING_VALUES OR NOT RAP_SOURCE_DIR)
     message(FATAL_ERROR "raplace_configure_templates requires SOURCE_DIR")
@@ -274,8 +483,15 @@ function(raplace_configure_templates name)
       cmake_path(ABSOLUTE_PATH path BASE_DIRECTORY "${RAP_SOURCE_DIR}" NORMALIZE)
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
     endforeach()
-    if(NOT RAP_EXECUTABLE AND RAP_PACKAGE_DIR)
-      raplace_prepare_host(RAP_EXECUTABLE PACKAGE_DIR "${RAP_PACKAGE_DIR}")
+    if(NOT RAP_EXECUTABLE)
+      set(_prep_args)
+      if(RAP_PACKAGE_DIR)
+        list(APPEND _prep_args PACKAGE_DIR "${RAP_PACKAGE_DIR}")
+      endif()
+      if(RAP_MIN_VERSION)
+        list(APPEND _prep_args MIN_VERSION "${RAP_MIN_VERSION}")
+      endif()
+      raplace_prepare_host(RAP_EXECUTABLE ${_prep_args})
     endif()
     set(RAP_OUTPUT_DIR "${CMAKE_BINARY_DIR}/raplace/generated")
     set(RAP_ALLOW_OVERWRITE TRUE)
