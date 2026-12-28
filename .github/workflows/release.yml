@@ -169,7 +169,7 @@ jobs:
   build-darwin:
     name: Build darwin (arm64 + amd64)
     needs: [meta]
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
